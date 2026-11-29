@@ -232,6 +232,8 @@ class ClawController extends ChangeNotifier {
   /// the first streamed text arrives or the run ends.
   bool get awaitingReply {
     if (!connected || live.isNotEmpty || sessionKey.isEmpty && _outgoing.isEmpty) return false;
+    // Dots only announce that work started; real process replaces them.
+    if (steps.any((s) => !_finishedRuns.contains(s.runId))) return false;
     if (_awaiting.contains(sessionKey) || _outgoing.any((p) => p.sessionKey == sessionKey)) return true;
     final session = sessions.where((s) => s['key'] == sessionKey).firstOrNull;
     return session != null && isSessionRunning(session);
@@ -290,6 +292,24 @@ class ClawController extends ChangeNotifier {
 
   final Map<String, Map<String, dynamic>> tools = {};
   final Map<String, String> live = {};
+
+  /// Live run process in arrival order: thinking segments and tool calls.
+  /// Kept until the post-run history refresh lands, so the saved transcript
+  /// replaces it without a blank frame.
+  final List<LiveStep> steps = [];
+  final Set<String> _finishedRuns = {};
+
+  void _clearLive() {
+    live.clear();
+    tools.clear();
+    steps.clear();
+    _finishedRuns.clear();
+  }
+
+  bool isRunLive(String run) => !_finishedRuns.contains(run);
+
+  LiveStep? _step(String run, String id) =>
+      steps.where((s) => s.runId == run && s.id == id).firstOrNull;
   int _selection = 0, _historyRequest = 0, _connectionRevision = 0;
   String? _submissionFingerprint, _submissionId;
 
@@ -376,8 +396,7 @@ class ClawController extends ChangeNotifier {
             messages = [];
             _histories.clear();
             _outgoing.clear();
-            live.clear();
-            tools.clear();
+            _clearLive();
             models = [];
             _submissionFingerprint = null;
             _submissionId = null;
@@ -464,8 +483,7 @@ class ClawController extends ChangeNotifier {
       models = [];
       _histories.clear();
       _outgoing.clear();
-      live.clear();
-      tools.clear();
+      _clearLive();
       _submissionFingerprint = _submissionId = null;
       readingCache = false;
     } catch (e) {
@@ -543,8 +561,7 @@ class ClawController extends ChangeNotifier {
     messages = _histories[key] ?? [];
     _reconcileOutgoing();
     readingCache = messages.isNotEmpty;
-    live.clear();
-    tools.clear();
+    _clearLive();
     changed();
     unawaited(_save());
     if (!connected) {
@@ -630,6 +647,11 @@ class ClawController extends ChangeNotifier {
     if (selection != _selection || request != _historyRequest) return;
     _replaceHistory(result['messages'] as List? ?? []);
     _rememberHistory();
+    if (_finishedRuns.isNotEmpty) {
+      steps.removeWhere((s) => _finishedRuns.contains(s.runId));
+      tools.removeWhere((k, _) => _finishedRuns.any((r) => k.startsWith('$r:')));
+      _finishedRuns.clear();
+    }
     changed();
   }
 
@@ -775,12 +797,46 @@ class ClawController extends ChangeNotifier {
       if (['final', 'aborted', 'error'].contains(p['state'])) {
         live.remove(run);
         _awaiting.remove(sessionKey);
+        _finishedRuns.add(run);
+        for (final step in steps) {
+          if (step.runId == run) step.done = true;
+        }
         if (p['state'] == 'error') error = '${p['errorMessage'] ?? 'Agent run failed'}';
         unawaited(guard(history));
       }
+    } else if (event == 'agent' && p['stream'] == 'thinking') {
+      final data = p['data'] is Map ? Map<String, dynamic>.from(p['data'] as Map) : <String, dynamic>{};
+      final run = '${p['runId']}';
+      if (data['phase'] == 'persisted') return;
+      final id = 'thinking:${data['itemId'] ?? 'latest'}';
+      var step = _step(run, id);
+      final text = data['text'];
+      if (text is String) {
+        step ??= (steps..add(LiveStep(runId: run, id: id, kind: LiveStepKind.thinking))).last;
+        step.text = text;
+      } else if (data['delta'] is String) {
+        step ??= (steps..add(LiveStep(runId: run, id: id, kind: LiveStepKind.thinking))).last;
+        step.text += data['delta'] as String;
+      }
+      // A thinking segment ends when anything after it starts.
+      for (final s in steps) {
+        if (s.runId == run && s != step && s.kind == LiveStepKind.thinking) s.done = true;
+      }
     } else if (event == 'agent' && p['stream'] == 'tool') {
       final data = Map<String, dynamic>.from(p['data'] as Map? ?? {});
-      tools['${p['runId']}:${data['toolCallId'] ?? data['name']}'] = data;
+      final run = '${p['runId']}';
+      final callId = '${data['toolCallId'] ?? data['name']}';
+      final key = '$run:$callId';
+      tools[key] = {...?tools[key], ...data};
+      final id = 'tool:$callId';
+      final step = _step(run, id) ?? (steps..add(LiveStep(runId: run, id: id, kind: LiveStepKind.tool))).last;
+      step.tool = tools[key]!;
+      final phase = data['phase'];
+      if (phase == 'result' || phase == 'end' || phase == 'error') step.done = true;
+      if (data['isError'] == true || phase == 'error') step.error = true;
+      for (final s in steps) {
+        if (s.runId == run && s.kind == LiveStepKind.thinking) s.done = true;
+      }
     }
     changed();
   }
@@ -802,4 +858,15 @@ class _OutgoingPrompt {
   final String id;
   final Map<String, dynamic> message;
   final int previousMatches;
+}
+
+enum LiveStepKind { thinking, tool }
+
+class LiveStep {
+  LiveStep({required this.runId, required this.id, required this.kind});
+  final String runId, id;
+  final LiveStepKind kind;
+  String text = '';
+  Map<String, dynamic> tool = const {};
+  bool done = false, error = false;
 }

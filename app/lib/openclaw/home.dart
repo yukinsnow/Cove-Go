@@ -18,10 +18,12 @@ import '../ui/shell/page_frame.dart';
 import '../ui/common/status_dot.dart';
 import '../ui/common/typing_indicator.dart';
 import 'controller.dart';
+import '../ui/chat/widgets/thinking_pill.dart';
 import 'about_page.dart';
 import 'appearance_settings.dart';
 import 'mascot_settings.dart';
 import 'mascot_stage.dart';
+import 'live_steps.dart';
 import 'tool_activity.dart';
 import 'images.dart';
 import 'attachments.dart';
@@ -645,7 +647,9 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
     final text = messageText(message), user = message['role'] == 'user';
     final images = gatewayImages(message);
     final files = gatewayFiles(message);
-    if (text.isEmpty && images.isEmpty && files.isEmpty) return const SizedBox.shrink();
+    if (text.isEmpty && images.isEmpty && files.isEmpty && (reasoningText(message)?.trim().isEmpty ?? true)) {
+      return const SizedBox.shrink();
+    }
     final pictures = images.isEmpty && files.isEmpty
         ? null
         : Wrap(
@@ -693,6 +697,11 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 ?pictures,
+                if (reasoningText(message) case final r? when r.trim().isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: ThinkingPill(reasoning: r),
+                  ),
                 if (text.isNotEmpty) MarkdownBody(text: text),
                 IconButton(
                   visualDensity: VisualDensity.compact,
@@ -945,15 +954,11 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
                                 padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                                 children: [
                                   ...messageRows(),
-                                  if (c.tools.isNotEmpty)
-                                    GatewayToolActivity(
-                                      entries: [
-                                        for (final tool in c.tools.values)
-                                          GatewayToolEntry(
-                                            name: '${tool['name'] ?? l.ocTools}',
-                                            details: c.toolText(tool),
-                                          ),
-                                      ],
+                                  if (c.steps.isNotEmpty)
+                                    GatewayLiveSteps(
+                                      key: const ValueKey('gateway-live-steps'),
+                                      steps: c.steps,
+                                      running: c.isRunLive,
                                     ),
                                   for (final text in c.live.values) bubble({'role': 'assistant', 'content': text}),
                                   if (c.awaitingReply)
@@ -1078,4 +1083,15 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
       ),
     );
   }
+}
+
+/// Saved thinking blocks of an assistant transcript row, if the Gateway kept them.
+String? reasoningText(Map<String, dynamic> message) {
+  final content = message['content'];
+  if (content is! List) return null;
+  final parts = [
+    for (final block in content)
+      if (block is Map && block['type'] == 'thinking' && block['thinking'] is String) block['thinking'] as String,
+  ];
+  return parts.isEmpty ? null : parts.join('\n\n');
 }
