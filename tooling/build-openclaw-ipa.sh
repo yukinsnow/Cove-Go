@@ -44,14 +44,14 @@ PY
 swift "$ROOT/tooling/openclaw_icon.swift" "$PWD/ios/Runner/Assets.xcassets/AppIcon.appiconset"
 flutter pub get
 python3 tool/l10n_merge.py
-flutter build ios --release --no-codesign --target lib/main_openclaw.dart --dart-define=REMOTE_DUAL_APP=true --build-name 0.1.26 --build-number 28 --dart-define=DSH_APP_VERSION=0.1.26+28 --dart-define=APP_SOURCE_REVISION="$(git rev-parse --short=12 HEAD) / ${GITHUB_RUN_ID:-local}"
+flutter build ios --release --no-codesign --target lib/main_openclaw.dart --dart-define=REMOTE_DUAL_APP=true --build-name 0.1.26 --build-number 29 --dart-define=DSH_APP_VERSION=0.1.26+29 --dart-define=APP_SOURCE_REVISION="$(git rev-parse --short=12 HEAD) / ${GITHUB_RUN_ID:-local}"
 # Fresh temporary payload; never deletes an existing checkout path.
 OUT="$ROOT/build/openclaw"
 mkdir -p "$OUT"
 STAGE="$(mktemp -d)"
 mkdir -p "$STAGE/Payload"
 cp -R build/ios/iphoneos/Runner.app "$STAGE/Payload/"
-IPA="Cove-Go-0.1.26-build28-$(git rev-parse --short=12 HEAD)-unsigned.ipa"
+IPA="Cove-Go-0.1.26-build29-$(git rev-parse --short=12 HEAD)-unsigned.ipa"
 (cd "$STAGE" && zip -qry "$OUT/$IPA" Payload)
 python3 - "$OUT/$IPA" <<'PYVERIFY'
 import hashlib,json,sys,zipfile,plistlib
