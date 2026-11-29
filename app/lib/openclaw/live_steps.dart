@@ -24,32 +24,54 @@ class GatewayLiveSteps extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final step in steps)
-            if (step.kind == LiveStepKind.thinking)
-              if (step.text.trim().isNotEmpty)
+          for (final group in _groups(steps))
+            if (group.first.kind == LiveStepKind.thinking)
+              if (group.first.text.trim().isNotEmpty)
                 Padding(
-                  key: ValueKey('live-${step.runId}-${step.id}'),
+                  key: ValueKey('live-${group.first.runId}-${group.first.id}'),
                   padding: const EdgeInsets.symmetric(vertical: 2),
                   child: ThinkingPill(
-                    reasoning: step.text,
-                    active: !step.done,
-                    streaming: running(step.runId),
+                    reasoning: group.first.text,
+                    active: !group.first.done,
+                    streaming: running(group.first.runId),
                   ),
                 )
               else
                 const SizedBox.shrink()
             else
-              GatewayLiveToolRow(key: ValueKey('live-${step.runId}-${step.id}'), step: step),
+              GatewayLiveToolRow(key: ValueKey('live-${group.first.runId}-${group.first.id}'), steps: group),
         ],
       ),
     );
+  }
+
+  /// Consecutive tool calls with the same name and argument summary collapse
+  /// into one row; thinking steps always stand alone.
+  static List<List<LiveStep>> _groups(List<LiveStep> steps) {
+    final out = <List<LiveStep>>[];
+    String? lastKey;
+    for (final step in steps) {
+      final key = step.kind == LiveStepKind.tool ? GatewayLiveToolRow.groupKey(step.tool) : null;
+      if (key != null && key == lastKey) {
+        out.last.add(step);
+      } else {
+        out.add([step]);
+      }
+      lastKey = key;
+    }
+    return out;
   }
 }
 
 /// One compact live tool line: glyph, name, argument summary, status.
 class GatewayLiveToolRow extends StatelessWidget {
-  const GatewayLiveToolRow({super.key, required this.step});
-  final LiveStep step;
+  const GatewayLiveToolRow({super.key, required this.steps});
+
+  /// One call, or a run of identical consecutive calls shown as "×N".
+  final List<LiveStep> steps;
+
+  static String groupKey(Map<String, dynamic> tool) =>
+      '${shortName('${tool['name'] ?? tool['title'] ?? 'tool'}')}\u0000${summary(tool)}';
 
   static String summary(Map<String, dynamic> tool) {
     final args = tool['args'] ?? tool['input'] ?? tool['arguments'];
@@ -75,14 +97,22 @@ class GatewayLiveToolRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tool = step.tool;
+    final tool = steps.first.tool;
     final name = shortName('${tool['name'] ?? tool['title'] ?? 'tool'}');
     final detail = summary(tool);
     final colors = Theme.of(context).colorScheme;
-    final Widget status = !step.done
+    final count = steps.length;
+    final errors = steps.where((s) => s.done && s.error).length;
+    final Widget status = steps.any((s) => !s.done)
         ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 1.6))
-        : step.error
-        ? Icon(Icons.error_outline_rounded, size: 16, color: colors.error)
+        : errors > 0
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (count > 1) Text('$errors', style: StreamRow.detail(context).copyWith(color: colors.error)),
+              Icon(Icons.error_outline_rounded, size: 16, color: colors.error),
+            ],
+          )
         : Icon(Icons.check_rounded, size: 16, color: colors.onSurfaceVariant);
     return InkWell(
       borderRadius: BorderRadius.circular(8),
@@ -100,6 +130,10 @@ class GatewayLiveToolRow extends StatelessWidget {
               Expanded(
                 child: Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis, style: StreamRow.detail(context)),
               ),
+              if (count > 1) ...[
+                const SizedBox(width: 6),
+                Text('×$count', style: StreamRow.detail(context)),
+              ],
               const SizedBox(width: 8),
               status,
             ],
@@ -110,7 +144,7 @@ class GatewayLiveToolRow extends StatelessWidget {
   }
 
   void _details(BuildContext context, String name) {
-    final text = const JsonEncoder.withIndent('  ').convert(step.tool);
+    final text = const JsonEncoder.withIndent('  ').convert(steps.length == 1 ? steps.first.tool : [for (final s in steps) s.tool]);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -121,7 +155,7 @@ class GatewayLiveToolRow extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(name, style: Theme.of(ctx).textTheme.titleSmall),
+              Text(steps.length > 1 ? '$name ×${steps.length}' : name, style: Theme.of(ctx).textTheme.titleSmall),
               const SizedBox(height: 12),
               LongTextWell(
                 text: text,
