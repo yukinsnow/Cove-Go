@@ -60,7 +60,7 @@ p=Path(sys.argv[1])
 with zipfile.ZipFile(p) as z:
     assert z.testzip() is None
     info=plistlib.loads(z.read('Payload/Runner.app/Info.plist'))
-    assert (info['CFBundleShortVersionString'], info['CFBundleVersion']) == ('0.1.26','28')
+    assert (info['CFBundleShortVersionString'], info['CFBundleVersion']) == ('0.1.26','29')
     assert info['CFBundleDisplayName'] == 'Cove-Go'
     assert info['CFBundleName'] == 'Cove-Go'
 Path(str(p)+'.sha256').write_text(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.name+'\n')
