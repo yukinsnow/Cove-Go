@@ -109,7 +109,7 @@ class GatewayLiveToolRow extends StatelessWidget {
         ? Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (count > 1) Text('$errors', style: StreamRow.detail(context).copyWith(color: colors.error)),
+              if (count > 1) Text('$errors', style: (StreamRow.detail(context) ?? const TextStyle()).copyWith(color: colors.error)),
               Icon(Icons.error_outline_rounded, size: 16, color: colors.error),
             ],
           )
