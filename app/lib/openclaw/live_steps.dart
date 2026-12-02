@@ -1,15 +1,17 @@
 import 'dart:convert';
 
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 
-import '../ui/chat/render/long_text.dart';
-import '../ui/chat/widgets/stream_row.dart';
+import '../ui/chat/chat_rows.dart' show toolGroupThreshold;
 import '../ui/chat/widgets/thinking_pill.dart';
-import '../ui/common/tool_glyph.dart';
+import '../ui/chat/widgets/tool_row.dart';
 import 'controller.dart';
 
-/// The running turn's process, in arrival order: live thinking (three-line
-/// rolling window, collapsed once finished) and one row per tool call.
+/// The running turn's process, rendered with the same widgets DSH uses for a
+/// DeepSeek turn: a [ThinkingPill] per reasoning segment and [ToolRow]s for
+/// tool calls, with ≥ [toolGroupThreshold] consecutive calls folded into one
+/// [ToolGroup] summary line ("执行 2 条命令 · 读了 3 个文件").
 class GatewayLiveSteps extends StatelessWidget {
   const GatewayLiveSteps({super.key, required this.steps, required this.running});
   final List<LiveStep> steps;
@@ -19,154 +21,111 @@ class GatewayLiveSteps extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final children = <Widget>[];
+    var run = <ToolChatItem>[];
+    void flush({bool live = false}) {
+      children.addAll(gatewayToolRows(run, live: live));
+      run = [];
+    }
+
+    for (final step in steps) {
+      if (step.kind == LiveStepKind.tool) {
+        run.add(liveToolItem(step, running(step.runId)));
+        continue;
+      }
+      flush();
+      if (step.text.trim().isEmpty) continue;
+      children.add(
+        Padding(
+          key: ValueKey('live-${step.runId}-${step.id}'),
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: ThinkingPill(reasoning: step.text, active: !step.done, streaming: running(step.runId)),
+        ),
+      );
+    }
+    flush(live: true);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final group in _groups(steps))
-            if (group.first.kind == LiveStepKind.thinking)
-              if (group.first.text.trim().isNotEmpty)
-                Padding(
-                  key: ValueKey('live-${group.first.runId}-${group.first.id}'),
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: ThinkingPill(
-                    reasoning: group.first.text,
-                    active: !group.first.done,
-                    streaming: running(group.first.runId),
-                  ),
-                )
-              else
-                const SizedBox.shrink()
-            else
-              GatewayLiveToolRow(key: ValueKey('live-${group.first.runId}-${group.first.id}'), steps: group),
-        ],
-      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
     );
-  }
-
-  /// Consecutive tool calls with the same name and argument summary collapse
-  /// into one row; thinking steps always stand alone.
-  static List<List<LiveStep>> _groups(List<LiveStep> steps) {
-    final out = <List<LiveStep>>[];
-    String? lastKey;
-    for (final step in steps) {
-      final key = step.kind == LiveStepKind.tool ? GatewayLiveToolRow.groupKey(step.tool) : null;
-      if (key != null && key == lastKey) {
-        out.last.add(step);
-      } else {
-        out.add([step]);
-      }
-      lastKey = key;
-    }
-    return out;
   }
 }
 
-/// One compact live tool line: glyph, name, argument summary, status.
-class GatewayLiveToolRow extends StatelessWidget {
-  const GatewayLiveToolRow({super.key, required this.steps});
+Future<void> _noApproval(ApprovalRequest request, ApprovalDecision decision) async {}
 
-  /// One call, or a run of identical consecutive calls shown as "×N".
-  final List<LiveStep> steps;
-
-  static String groupKey(Map<String, dynamic> tool) =>
-      '${shortName('${tool['name'] ?? tool['title'] ?? 'tool'}')}\u0000${summary(tool)}';
-
-  static String summary(Map<String, dynamic> tool) {
-    final args = tool['args'] ?? tool['input'] ?? tool['arguments'];
-    if (args is Map) {
-      for (final key in ['command', 'cmd', 'path', 'file_path', 'query', 'url', 'pattern', 'message', 'action']) {
-        final v = args[key];
-        if (v is String && v.trim().isNotEmpty) return v.trim().split('\n').first;
-      }
-      for (final v in args.values) {
-        if (v is String && v.trim().isNotEmpty) return v.trim().split('\n').first;
-      }
-    } else if (args is String) {
-      return args.trim().split('\n').first;
-    }
-    return '';
+/// DSH's grouping rule for one consecutive run of tool calls.
+List<Widget> gatewayToolRows(List<ToolChatItem> run, {bool live = false}) {
+  if (run.isEmpty) return const [];
+  if (run.length >= toolGroupThreshold) {
+    return [
+      ToolGroup(key: ValueKey('group-${run.first.key}'), tools: List.of(run), live: live, onRespond: _noApproval),
+    ];
   }
+  return [for (final t in run) ToolRow(key: ValueKey(t.key), item: t, onRespond: _noApproval)];
+}
 
-  static String shortName(String name) {
-    // mcp__openclaw__exec -> exec
-    final parts = name.split('__');
-    return parts.length >= 3 ? parts.sublist(2).join('__') : name;
-  }
+/// mcp__openclaw__exec -> exec, so DSH's tool kinds and glyphs apply.
+String gatewayToolName(Object? name) {
+  final s = '${name ?? 'tool'}';
+  final parts = s.split('__');
+  return parts.length >= 3 ? parts.sublist(2).join('__') : s;
+}
 
-  @override
-  Widget build(BuildContext context) {
-    final tool = steps.first.tool;
-    final name = shortName('${tool['name'] ?? tool['title'] ?? 'tool'}');
-    final detail = summary(tool);
-    final colors = Theme.of(context).colorScheme;
-    final count = steps.length;
-    final errors = steps.where((s) => s.done && s.error).length;
-    final Widget status = steps.any((s) => !s.done)
-        ? const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 1.6))
-        : errors > 0
-        ? Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (count > 1) Text('$errors', style: (StreamRow.detail(context) ?? const TextStyle()).copyWith(color: colors.error)),
-              Icon(Icons.error_outline_rounded, size: 16, color: colors.error),
-            ],
-          )
-        : Icon(Icons.check_rounded, size: 16, color: colors.onSurfaceVariant);
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      onTap: () => _details(context, name),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: StreamRow.minHeight),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            children: [
-              ToolGlyph(name: name, size: 20),
-              const SizedBox(width: 8),
-              Text(name, style: StreamRow.label(context)),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(detail, maxLines: 1, overflow: TextOverflow.ellipsis, style: StreamRow.detail(context)),
-              ),
-              if (count > 1) ...[
-                const SizedBox(width: 6),
-                Text('×$count', style: StreamRow.detail(context)),
-              ],
-              const SizedBox(width: 8),
-              status,
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+String _json(Object? v) => switch (v) {
+  null => '{}',
+  final String s => s,
+  _ => jsonEncode(v),
+};
 
-  void _details(BuildContext context, String name) {
-    final text = const JsonEncoder.withIndent('  ').convert(steps.length == 1 ? steps.first.tool : [for (final s in steps) s.tool]);
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(steps.length > 1 ? '$name ×${steps.length}' : name, style: Theme.of(ctx).textTheme.titleSmall),
-              const SizedBox(height: 12),
-              LongTextWell(
-                text: text,
-                title: name,
-                style: Theme.of(ctx).textTheme.bodySmall!,
-                maxHeight: MediaQuery.sizeOf(ctx).height * .6,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+String _resultText(Object? v) {
+  if (v == null) return '';
+  if (v is String) return v;
+  if (v is Map && v['content'] is List) return _resultText(v['content']);
+  if (v is List) {
+    final texts = [
+      for (final b in v)
+        if (b is Map && b['text'] is String) b['text'] as String else if (b is String) b,
+    ];
+    if (texts.isNotEmpty) return texts.join('\n');
   }
+  return const JsonEncoder.withIndent('  ').convert(v);
+}
+
+ToolChatItem gatewayToolItem({
+  required String callId,
+  required Object? name,
+  required Object? args,
+  Object? result,
+  required bool done,
+  required bool error,
+  bool runLive = true,
+}) {
+  final shortName = gatewayToolName(name);
+  final text = _resultText(result);
+  final status = !done
+      ? (runLive ? ToolStatus.running : ToolStatus.cancelled)
+      : error
+      ? ToolStatus.failed
+      : ToolStatus.succeeded;
+  return ToolChatItem(
+    callId: callId,
+    name: shortName,
+    arguments: _json(args),
+    status: status,
+    resultParts: text.isEmpty ? const [] : [TextPart(text)],
+    failure: status == ToolStatus.failed ? ToolFailure(shortName, 'error', text.isEmpty ? null : text.split('\n').first) : null,
+  );
+}
+
+ToolChatItem liveToolItem(LiveStep step, bool runLive) {
+  final t = step.tool;
+  return gatewayToolItem(
+    callId: '${step.runId}:${step.id}',
+    name: t['name'] ?? t['title'],
+    args: t['args'] ?? t['input'] ?? t['arguments'],
+    result: t['result'] ?? t['partialResult'] ?? t['output'],
+    done: step.done,
+    error: step.error,
+    runLive: runLive,
+  );
 }

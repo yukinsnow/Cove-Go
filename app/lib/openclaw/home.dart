@@ -24,7 +24,7 @@ import 'appearance_settings.dart';
 import 'mascot_settings.dart';
 import 'mascot_stage.dart';
 import 'live_steps.dart';
-import 'tool_activity.dart';
+import 'package:dsh_client/dsh_client.dart' show ToolChatItem;
 import 'images.dart';
 import 'attachments.dart';
 import 'received_file.dart';
@@ -715,11 +715,13 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
   }
 
   List<Widget> messageRows() {
+    // Same shapes as a DSH DeepSeek turn: thinking pill, tool rows (≥ 3
+    // consecutive calls fold into one summary), then the reply bubble.
     final rows = <Widget>[];
-    var tools = <GatewayToolEntry>[];
+    final calls = <String, Map<dynamic, dynamic>>{};
+    var tools = <ToolChatItem>[];
     void flushTools() {
-      if (tools.isEmpty) return;
-      rows.add(GatewayToolActivity(entries: tools));
+      rows.addAll(gatewayToolRows(tools));
       tools = [];
     }
 
@@ -727,18 +729,42 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
       final role = message['role'];
       final text = messageText(message);
       if (role == 'toolResult' || role == 'tool') {
+        final id = '${message['toolCallId'] ?? message['tool_use_id'] ?? message['id'] ?? tools.length}';
+        final call = calls[id];
         tools.add(
-          GatewayToolEntry(
-            name: '${message['toolName'] ?? message['name'] ?? context.l10n.ocTools}',
-            details: text.isEmpty ? c.toolText(message) : text,
+          gatewayToolItem(
+            callId: 'h$id',
+            name: message['toolName'] ?? message['name'] ?? call?['name'],
+            args: call?['arguments'] ?? call?['input'] ?? call?['args'],
+            result: text.isEmpty ? message['content'] : text,
+            done: true,
+            error: message['isError'] == true || message['is_error'] == true,
           ),
         );
-      } else if (text.isNotEmpty || gatewayImages(message).isNotEmpty || gatewayFiles(message).isNotEmpty) {
+        continue;
+      }
+      if (role == 'assistant' && message['content'] is List) {
+        for (final block in message['content'] as List) {
+          if (block is Map && const {'toolCall', 'toolcall', 'tool_use', 'toolUse'}.contains(block['type'])) {
+            calls['${block['id']}'] = block;
+          }
+        }
+      }
+      final hasBody = text.isNotEmpty || gatewayImages(message).isNotEmpty || gatewayFiles(message).isNotEmpty;
+      final reasoning = role == 'assistant' ? reasoningText(message) : null;
+      if (hasBody) {
         flushTools();
         rows.add(bubble(message));
+      } else if (reasoning != null && reasoning.trim().isNotEmpty) {
+        // Thinking before a tool call is its own row, in order.
+        flushTools();
+        rows.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: ThinkingPill(reasoning: reasoning),
+          ),
+        );
       }
-      // Tool-call-only assistant envelopes have no visible body and do not
-      // split an otherwise consecutive block of tool results.
     }
     flushTools();
     return rows;
