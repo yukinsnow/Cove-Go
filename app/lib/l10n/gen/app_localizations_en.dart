@@ -15481,6 +15481,12 @@ class L10nEn extends L10n {
   }
 
   @override
+  String get ocPocketTitle => 'DSH Pocket';
+
+  @override
+  String get ocPocketHttpsOnly => 'HTTPS address for DSH Pocket chat';
+
+  @override
   String get performanceTitle => 'Performance';
 
   @override

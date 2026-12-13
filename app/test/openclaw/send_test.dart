@@ -23,7 +23,7 @@ import 'package:dsh_app/openclaw/images.dart';
 import 'package:dsh_app/openclaw/attachments.dart';
 import 'package:dsh_app/ui/chat/artifact_preview.dart' show ImageViewerPage;
 import 'package:dsh_app/ui/chat/widgets/image_gallery.dart' show ZoomableImage;
-import 'package:dsh_app/openclaw/tool_activity.dart';
+import 'package:dsh_app/ui/chat/widgets/tool_row.dart';
 import 'package:dsh_app/ui/theme/theme.dart';
 import 'package:dsh_app/ui/chat/render/markdown_body.dart';
 import 'package:dsh_app/ui/chat/widgets/user_bubble.dart';
@@ -194,7 +194,8 @@ void main() {
       await sending;
       await ui.history();
     });
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(UserBubble), findsOneWidget);
     expect(find.byType(Image), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -335,10 +336,10 @@ void main() {
     final capture = GlobalKey();
     await tester.pumpWidget(RepaintBoundary(key: capture, child: home(ui, buildDarkTheme())));
     await tester.pumpAndSettle();
-    final summaries = find.byType(GatewayToolActivity);
-    expect(summaries, findsNWidgets(2));
-    expect(tester.widgetList<GatewayToolActivity>(summaries).map((w) => w.entries.length), unorderedEquals([12, 1]));
-    final batch = find.byWidgetPredicate((w) => w is GatewayToolActivity && w.entries.length == 12);
+    final batch = find.byType(ToolGroup);
+    expect(batch, findsOneWidget);
+    expect(tester.widget<ToolGroup>(batch).tools, hasLength(12));
+    expect(find.byType(ToolRow), findsOneWidget);
     expect(tester.getSize(batch).height, lessThanOrEqualTo(52));
     expect(find.byType(ExpansionTile), findsNothing);
     expect(find.byType(MarkdownBody), findsOneWidget);
@@ -351,10 +352,13 @@ void main() {
       await File('../build/openclaw/compact-tools-dark.png').writeAsBytes(bytes!.buffer.asUint8List());
       image.dispose();
     });
-    await tester.tap(find.descendant(of: batch, matching: find.byType(TextButton)));
+    await tester.tap(batch);
     await tester.pumpAndSettle();
+    final rows = find.descendant(of: batch, matching: find.byType(ToolRow));
+    expect(rows, findsNWidgets(12));
     expect(find.text('output-0'), findsNothing);
-    await tester.tap(find.byType(ExpansionTile).first);
+    await tester.ensureVisible(rows.first);
+    await tester.tap(rows.first);
     await tester.pumpAndSettle();
     expect(find.text('output-0'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -367,11 +371,14 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final ui = UiController(gateway)..sessionKey = 'a';
-    ui.tools['live'] = {'name': 'a-very-long-tool-name-that-must-not-stretch-the-chat-row', 'phase': 'running'};
+    ui.steps.add(
+      LiveStep(runId: 'live', id: 'tool', kind: LiveStepKind.tool)
+        ..tool = {'name': 'a-very-long-tool-name-that-must-not-stretch-the-chat-row', 'phase': 'running'},
+    );
     await tester.pumpWidget(home(ui, buildLightTheme()));
-    await tester.pumpAndSettle();
-    expect(find.byType(GatewayToolActivity), findsOneWidget);
-    expect(tester.getSize(find.byType(GatewayToolActivity)).height, lessThanOrEqualTo(52));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(ToolRow), findsOneWidget);
+    expect(tester.getSize(find.byType(ToolRow)).height, lessThanOrEqualTo(52));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

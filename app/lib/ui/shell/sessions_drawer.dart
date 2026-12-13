@@ -382,7 +382,8 @@ class _RenderReportHeight extends RenderProxyBox {
 /// Shared brand row for every remote protocol; connection state never swaps
 /// this chrome for a protocol-specific header.
 class DrawerBrandHeader extends StatelessWidget {
-  const DrawerBrandHeader({super.key, required this.onNewChat, this.onWeb});
+  const DrawerBrandHeader({super.key, required this.onNewChat, this.onWeb, this.showWeb = true});
+  final bool showWeb;
   final VoidCallback onNewChat;
   final VoidCallback? onWeb;
 
@@ -397,7 +398,7 @@ class DrawerBrandHeader extends StatelessWidget {
             child: FittedBox(fit: BoxFit.scaleDown, child: BrandLockup(height: 19)),
           ),
         ),
-        WebModeKey(onTap: onWeb),
+        if (showWeb) WebModeKey(onTap: onWeb),
         const SizedBox(width: 8),
         NewChatButton(onTap: onNewChat),
       ],
@@ -1042,7 +1043,7 @@ class IdentityBar extends ConsumerWidget {
   const IdentityBar({
     super.key,
     required this.onHost,
-    required this.onFeatures,
+    this.onFeatures,
     required this.onSettings,
     this.onSettingsHold,
     this.onLocalDetails,
@@ -1055,9 +1056,7 @@ class IdentityBar extends ConsumerWidget {
   /// Local hosts have engine details, not a remote network path.
   final VoidCallback? onLocalDetails;
 
-  /// 全部功能: what there is to do now. (网页版 is in 全部功能, in 设置 ›
-  /// 界面 and in 模式.)
-  final VoidCallback onFeatures;
+  final VoidCallback? onFeatures;
   final VoidCallback onSettings;
 
   /// ⚙ held down: straight to settings search.
@@ -1191,8 +1190,10 @@ class IdentityBar extends ConsumerWidget {
             ),
           ),
           const SizedBox(width: 8),
-          _RoundButton(icon: AppIcons.allFeatures, tooltip: l10n.hubSettingsAllFeatures, onTap: onFeatures),
-          const SizedBox(width: 8),
+          if (onFeatures case final action?) ...[
+            _RoundButton(icon: AppIcons.allFeatures, tooltip: l10n.hubSettingsAllFeatures, onTap: action),
+            const SizedBox(width: 8),
+          ],
           _RoundButton(
             icon: AppIcons.settings,
             tooltip: l10n.commonSettings,

@@ -27426,6 +27426,18 @@ abstract class L10n {
   /// **'{steps} 步 · {tools} 次工具调用'**
   String ocDetailsStepCount(int steps, int tools);
 
+  /// No description provided for @ocPocketTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'DSH Pocket'**
+  String get ocPocketTitle;
+
+  /// No description provided for @ocPocketHttpsOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'仅连接聊天所需的 Pocket 地址（HTTPS）'**
+  String get ocPocketHttpsOnly;
+
   /// No description provided for @performanceTitle.
   ///
   /// In zh, this message translates to:

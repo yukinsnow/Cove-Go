@@ -8,8 +8,8 @@ import 'package:dsh_app/openclaw/home.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:dsh_app/ui/chat/composer.dart';
 import 'package:dsh_app/ui/chat/widgets/user_bubble.dart';
-import 'package:dsh_app/state/hosts_state.dart';
-import 'package:dsh_app/ui/remote/host_switcher.dart';
+import 'package:dsh_app/openclaw/backend_home.dart';
+import 'package:dsh_app/state/hosts_state.dart' show relayBackendProvider;
 import 'package:dsh_app/ui/remote/remote_screen.dart';
 import 'package:dsh_app/ui/web/mode_home.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart';
@@ -57,7 +57,21 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('disconnected client, connect form and language switch', (tester) async {
+  test('Pocket accepts only HTTPS origins without credentials or parameters', () {
+    expect(pocketOrigin('https://example.org:8443').toString(), 'https://example.org:8443/');
+    for (final input in [
+      'http://example.org',
+      'https://',
+      'https://u:p@example.org',
+      'https://example.org/?token=x',
+      'https://example.org/#x',
+      'https://example.org/pin',
+      'https://example.org:65536',
+    ]) {
+      expect(pocketOrigin(input), isNull, reason: input);
+    }
+  });
+  testWidgets('disconnected client, connect form and connection-only settings', (tester) async {
     await tester.pumpWidget(const ProviderScope(child: OpenClawApp()));
     await tester.pumpAndSettle();
     expect(find.text('Cove-Go'), findsOneWidget);
@@ -76,15 +90,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('设置'));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(find.text('English / 中文'), 200);
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('English / 中文'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('English / 中文'));
-    await tester.pumpAndSettle();
+    expect(find.text('English / 中文'), findsNothing);
+    expect(find.text('管理远程主机'), findsOneWidget);
     await tester.tap(find.byIcon(AppIcons.back));
     await tester.pumpAndSettle();
-    expect(find.text('Disconnected'), findsOneWidget);
+    expect(find.text('未连接'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
   testWidgets('one remote host picker replaces backend drawer and hides local execution', (tester) async {
@@ -102,20 +112,11 @@ void main() {
     expect(find.byKey(const ValueKey('gateway-host-row-legacy')), findsOneWidget);
     expect(find.text('本机'), findsNothing);
     expect(find.text('DSH Remote'), findsNothing);
-    // Picking a different protocol preserves the Gateway conversation owner.
-    await tester.tapAt(const Offset(4, 4));
+    await tester.tap(find.byKey(const ValueKey('dsh-pocket-entry')));
     await tester.pumpAndSettle();
-    final container = ProviderScope.containerOf(tester.element(find.byType(ClawHome)));
-    container.read(activeHostProvider.notifier).select(const HostRef.relay('test-host', name: 'Yuki-PC'));
-    container.read(gatewayHostEntryProvider)!.onRemotePick();
-    await tester.pumpAndSettle();
-    expect(find.byType(ModeHome), findsOneWidget);
-    // No wrapper app bar/drawer around the native conversation shell.
-    expect(find.byType(AppBar), findsNothing);
-    showHostSheet(tester.element(find.byType(ModeHome)), onManage: () {});
-    await tester.pumpAndSettle();
-    expect(find.text('本机'), findsNothing);
-    await tester.tap(find.byKey(const ValueKey('gateway-host-row-legacy')));
+    expect(find.text('https://pc.response.run:8443/'), findsOneWidget);
+    expect(find.byType(ModeHome), findsNothing);
+    await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(identical(tester.state(find.byType(ClawHome)), original), isTrue);
     expect(find.text('未连接'), findsWidgets);
@@ -215,7 +216,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.byType(NewChatButton), findsOneWidget);
-    expect(find.byType(WebModeKey), findsOneWidget);
+    expect(find.byType(WebModeKey), findsNothing);
+    expect(find.byIcon(AppIcons.allFeatures), findsNothing);
     expect(find.byType(SessionSearchBar), findsOneWidget);
     expect(find.byType(IdentityBar), findsOneWidget);
     expect(find.text('English / 中文'), findsNothing);
@@ -246,12 +248,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('连接与设置'), findsNothing);
     expect(find.text('管理远程主机'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('开源许可'), 200);
-    await tester.pumpAndSettle();
-    expect(find.text('English / 中文'), findsOneWidget);
-    expect(find.text('开源许可'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('管理远程主机'), -200);
-    await tester.pumpAndSettle();
+    expect(find.text('English / 中文'), findsNothing);
+    expect(find.text('开源许可'), findsNothing);
     await tester.tap(find.text('管理远程主机'));
     await tester.pumpAndSettle();
     expect(find.byType(RemoteScreen), findsOneWidget);

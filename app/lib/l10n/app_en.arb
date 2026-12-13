@@ -4552,6 +4552,8 @@
   "ocDetailsWorkspace": "Workspace",
   "ocDetailsTurn": "Turn {number}",
   "ocDetailsStepCount": "{steps} steps · {tools} tool calls",
+  "ocPocketTitle": "DSH Pocket",
+  "ocPocketHttpsOnly": "HTTPS address for DSH Pocket chat",
   "performanceTitle": "Performance",
   "performanceAuto": "Auto",
   "performanceFull": "Full",

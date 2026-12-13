@@ -1,23 +1,26 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:webview_flutter/webview_flutter.dart';
 
 import '../l10n/l10n.dart';
-import '../state/hosts_state.dart';
-import '../ui/remote/remote_screen.dart';
-import '../ui/web/mode_home.dart';
 import '../ui/remote/host_switcher.dart';
 import 'home.dart';
 import 'host_catalog.dart';
 import 'controller.dart';
 import 'notification_host.dart';
 import 'notifications.dart';
-import '../state/sessions_state.dart';
 import '../ui/theme/theme.dart';
 
-/// Separate protocol owners and navigators: switching never reuses a DSH
-/// session identifier or credential for an OpenClaw Gateway.
+Uri? pocketOrigin(String input) {
+  final text = input.trim();
+  if (!RegExp(r'^https://[^\s/?#@\\%]+/?$', caseSensitive: false).hasMatch(text)) return null;
+  final uri = Uri.tryParse(text);
+  if (uri == null || uri.host.isEmpty || uri.port < 1 || uri.port > 65535) return null;
+  return uri.replace(path: '/');
+}
+
 class BackendHome extends ConsumerStatefulWidget {
   const BackendHome({super.key, required this.onLanguage, this.catalog});
   final GatewayHostCatalog? catalog;
@@ -27,22 +30,23 @@ class BackendHome extends ConsumerStatefulWidget {
 }
 
 class _BackendHomeState extends ConsumerState<BackendHome> {
-  int selected = 0;
-  bool openedDsh = false;
-  int selectionVersion = 0;
   late final catalog = widget.catalog ?? GatewayHostCatalog();
   final clawKeys = <String, GlobalKey<ClawHomeState>>{};
+  static const _pocketUrlKey = 'dsh.pocket.url';
+  String _pocketAddress = 'https://pc.response.run:8443/';
   final owners = <String, ClawController>{};
   String? catalogError;
-  final dshNavigator = GlobalKey<NavigatorState>();
   @override
   void initState() {
     super.initState();
     catalog.addListener(update);
+    SharedPreferences.getInstance().then((prefs) {
+      final saved = pocketOrigin(prefs.getString(_pocketUrlKey) ?? '');
+      if (mounted && saved != null) _pocketAddress = saved.toString();
+    });
     catalog.load().catchError((Object _) {
       if (mounted) setState(() => catalogError = context.l10n.ocHostLoadFailed);
     });
-    restore();
   }
 
   bool _updateQueued = false;
@@ -67,98 +71,65 @@ class _BackendHomeState extends ConsumerState<BackendHome> {
     super.dispose();
   }
 
-  Future<void> addGateway(BuildContext page, {bool ssh = false}) async {
-    final c = catalog.add();
-    final id = c.profileId!;
+  Future<void> openPocket() async {
+    var input = _pocketAddress;
+    final address = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(context.l10n.ocPocketTitle),
+        content: TextFormField(
+          initialValue: input,
+          onChanged: (value) => input = value,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          enableSuggestions: false,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog), child: Text(context.l10n.commonCancel)),
+          FilledButton(onPressed: () => Navigator.pop(dialog, input), child: Text(context.l10n.commonContinue)),
+        ],
+      ),
+    );
+    if (address == null || !mounted) return;
+    final uri = pocketOrigin(address);
+    if (uri == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(context.l10n.ocPocketHttpsOnly)));
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_pocketUrlKey, uri.toString());
+    if (!mounted) return;
+    setState(() => _pocketAddress = uri.toString());
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PocketChatPage(url: uri)));
+  }
+
+  Future<void> addGateway(BuildContext page) async {
+    final controller = catalog.add();
+    final id = controller.profileId!;
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || !page.mounted) return;
-    await clawKeys[id]?.currentState?.settings(from: page, requireSsh: ssh);
+    await clawKeys[id]?.currentState?.settings(from: page);
     if (!mounted) return;
-    if (c.address.isEmpty) {
+    if (controller.address.isEmpty) {
       await catalog.discardEmpty(id);
     } else {
       await catalog.pick(id);
-      await select(0);
     }
   }
 
-  GatewayHostEntry entry(String id) {
-    final c = catalog.controllers[id]!;
-    final key = clawKeys.putIfAbsent(id, () => GlobalKey<ClawHomeState>());
-    return GatewayHostEntry(
-      id: id,
-      name: () => Uri.tryParse(c.address)?.host ?? context.l10n.commonRemoteHost,
-      active: selected == 0 && catalog.selected == id,
-      configured: () => c.address.isNotEmpty,
-      configureInPlace: (page) async {
-        await key.currentState?.settings(from: page);
-      },
-      openConsole: (page) => key.currentState?.openGatewayWeb(from: page),
-      onRemove: () => catalog.remove(id),
-      onPick: () {
-        catalog.pick(id);
-        select(0);
-      },
-      onRemotePick: () => select(1),
-      onConfigure: () {
-        catalog.pick(id);
-        select(0);
-        key.currentState?.settings();
-      },
-    );
-  }
-
-  Future<void> restore() async {
-    final prefs = await SharedPreferences.getInstance();
-    final backend = prefs.getString('remote.backend');
-    if (!mounted || selectionVersion != 0 || backend != 'dsh') return;
-    setState(() {
-      selected = 1;
-      openedDsh = true;
-    });
-  }
-
-  Future<void> select(int index) async {
-    FocusManager.instance.primaryFocus?.unfocus();
-    selectionVersion++;
-    setState(() {
-      selected = index;
-      openedDsh |= index == 1;
-    });
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('remote.backend', index == 1 ? 'dsh' : 'openclaw');
-  }
-
   Future<void> openNotice(CoveNotificationTarget target) async {
-    if (!mounted || target.host == 'settings') return;
-    // Wait for the keychain catalog without inventing/recreating deleted hosts.
+    if (!mounted || target.host == 'settings' || target.backend != 'openclaw') return;
     if (!catalog.loaded) {
       await WidgetsBinding.instance.endOfFrame;
       if (!mounted || !catalog.loaded) return;
     }
-    if (target.backend == 'openclaw') {
-      final owner = catalog.controllers[target.host];
-      if (owner == null) return;
-      Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
-      await catalog.pick(target.host);
-      if (!mounted) return;
-      await select(0);
-      if (target.session.isNotEmpty) await owner.guard(() => owner.select(target.session));
-    } else {
-      final host = HostRef.decode(target.host);
-      final container = ProviderScope.containerOf(context, listen: false);
-      await container.read(hostsProvider.notifier).ready;
-      if (!mounted ||
-          host.isLocal ||
-          (host.kind == HostKind.ssh && container.read(hostsProvider).sshById(host.id) == null)) {
-        return;
-      }
-      Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
-      dshNavigator.currentState?.popUntil((route) => route.isFirst);
-      container.read(activeHostProvider.notifier).select(host);
-      container.read(currentSessionProvider.notifier).select(target.session);
-      await select(1);
-    }
+    final owner = catalog.controllers[target.host];
+    if (owner == null) return;
+    Navigator.of(context, rootNavigator: true).popUntil((route) => route.isFirst);
+    await catalog.pick(target.host);
+    if (!mounted) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (target.session.isNotEmpty) await owner.guard(() => owner.select(target.session));
   }
 
   @override
@@ -178,19 +149,31 @@ class _BackendHomeState extends ConsumerState<BackendHome> {
     }
     final ids = catalog.controllers.keys.toList();
     final directory = GatewayHostEntry(
-      name: () => entry(catalog.selected).name(),
-      active: selected == 0,
+      name: () => Uri.tryParse(catalog.controllers[catalog.selected]?.address ?? '')?.host ?? 'Gateway',
+      active: true,
       configured: () => catalog.controllers.values.any((c) => c.address.isNotEmpty),
       profiles: () => [
         for (final id in catalog.controllers.keys)
-          if (catalog.controllers[id]!.address.isNotEmpty) entry(id),
+          if (catalog.controllers[id]!.address.isNotEmpty)
+            GatewayHostEntry(
+              id: id,
+              name: () => Uri.tryParse(catalog.controllers[id]?.address ?? '')?.host ?? 'Gateway',
+              active: catalog.selected == id,
+              onPick: () => catalog.pick(id),
+              onRemotePick: openPocket,
+              openPocket: openPocket,
+              configured: () => catalog.controllers[id]?.address.isNotEmpty == true,
+              onRemove: () => catalog.remove(id),
+              onConfigure: () => clawKeys[id]?.currentState?.settings(),
+              configureInPlace: (page) async => clawKeys[id]?.currentState?.settings(from: page),
+            ),
       ],
       changes: catalog,
-      addHost: (page) => addGateway(page),
-      addSshHost: (page) => addGateway(page, ssh: true),
-      onPick: () => select(0),
-      onRemotePick: () => select(1),
+      addHost: addGateway,
+      onPick: () => FocusManager.instance.primaryFocus?.unfocus(),
       onConfigure: () => clawKeys[catalog.selected]?.currentState?.settings(),
+      onRemotePick: openPocket,
+      openPocket: openPocket,
     );
     return ProviderScope(
       overrides: [gatewayHostEntryProvider.overrideWithValue(directory)],
@@ -198,7 +181,7 @@ class _BackendHomeState extends ConsumerState<BackendHome> {
         catalog: catalog,
         onTap: openNotice,
         child: IndexedStack(
-          index: selected == 1 ? ids.length : ids.indexOf(catalog.selected),
+          index: ids.indexOf(catalog.selected),
           children: [
             for (final id in ids)
               ClawHome(
@@ -207,13 +190,6 @@ class _BackendHomeState extends ConsumerState<BackendHome> {
                 ownsController: false,
                 onLanguage: widget.onLanguage,
               ),
-            if (openedDsh)
-              Navigator(
-                key: dshNavigator,
-                onGenerateRoute: (_) => MaterialPageRoute<void>(builder: (_) => const DshRemoteHome()),
-              )
-            else
-              const SizedBox.shrink(),
           ],
         ),
       ),
@@ -221,15 +197,72 @@ class _BackendHomeState extends ConsumerState<BackendHome> {
   }
 }
 
-/// The original DSH Remote account, trust, P2P/TURN/relay and SSH stack is
-/// retained intact. There is no Android runtime installation/auto-start here.
-class DshRemoteHome extends ConsumerWidget {
-  const DshRemoteHome({super.key});
+class PocketChatPage extends StatefulWidget {
+  const PocketChatPage({super.key, required this.url});
+  final Uri url;
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final host = ref.watch(activeHostProvider);
-    // ModeHome already owns its chat header and session drawer.
-    if (!host.isLocal) return const ModeHome();
-    return const RemoteScreen();
+  State<PocketChatPage> createState() => _PocketChatPageState();
+}
+
+class _PocketChatPageState extends State<PocketChatPage> {
+  late final WebViewController controller;
+  bool failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    controller = WebViewController();
+    start();
   }
+
+  Future<void> start() async {
+    try {
+      await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+      await controller.setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            final target = Uri.tryParse(request.url);
+            return target != null &&
+                    target.scheme == 'https' &&
+                    target.host == widget.url.host &&
+                    target.port == widget.url.port &&
+                    target.userInfo.isEmpty
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
+          },
+          onWebResourceError: (error) {
+            if (mounted && error.isForMainFrame == true && error.errorCode != -999) setState(() => failed = true);
+          },
+          onPageStarted: (_) {
+            if (mounted && failed) setState(() => failed = false);
+          },
+        ),
+      );
+      if (mounted) await controller.loadRequest(widget.url);
+    } catch (_) {
+      if (mounted) setState(() => failed = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(context.l10n.ocPocketTitle),
+          Text(widget.url.authority, style: Theme.of(context).textTheme.labelSmall),
+        ],
+      ),
+      actions: [IconButton(tooltip: context.l10n.commonRetry, icon: const Icon(Icons.refresh), onPressed: start)],
+    ),
+    body: SafeArea(
+      child: failed
+          ? Center(
+              child: FilledButton(onPressed: start, child: Text(context.l10n.commonRetry)),
+            )
+          : WebViewWidget(controller: controller),
+    ),
+  );
 }

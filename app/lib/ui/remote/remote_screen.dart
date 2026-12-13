@@ -62,7 +62,9 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(ref.read(hostsProvider.notifier).ready);
-      unawaited(ref.read(relayAccountProvider.notifier).refresh());
+      if (ref.read(gatewayHostEntryProvider) == null) {
+        unawaited(ref.read(relayAccountProvider.notifier).refresh());
+      }
     });
   }
 
@@ -97,21 +99,16 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
         if (ref.read(hostLinkStatusProvider(host)).value?.phase == HostLinkPhase.reconnecting) {
           ref.read(remoteConnectionProvider(host).notifier).retry();
         }
-        ref.read(gatewayHostEntryProvider)?.onRemotePick();
         navigator.maybePop();
         return;
       }
       if (await activateHost(context, ref, host)) {
-        ref.read(gatewayHostEntryProvider)?.onRemotePick();
         ref.read(remoteConnectionProvider(host).notifier).retry();
       }
       return;
     }
     final ok = await activateHost(context, ref, host);
-    if (ok) {
-      ref.read(gatewayHostEntryProvider)?.onRemotePick();
-      if (navigator.mounted) navigator.maybePop();
-    }
+    if (ok && navigator.mounted) navigator.maybePop();
   }
 
   /// An offline host may have come online since the list was read: look
@@ -154,28 +151,32 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
     final l10n = context.l10n;
     final ssh = ref.watch(hostsProvider.select((s) => s.ssh));
     final readFailed = ref.watch(hostsProvider.select((s) => s.readError != null));
-    final active = ref.watch(activeHostProvider);
     final gateway = ref.watch(gatewayHostEntryProvider);
-    final (signedIn, refreshing) = ref.watch(
-      relayAccountProvider.select((a) => (a.value?.signedIn ?? false, a.value?.refreshing ?? false)),
-    );
     void push(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
-    return AppPage.list(
-      title: l10n.commonRemoteHost,
-      subtitle: Text(gateway == null ? l10n.remoteHostsIntro : l10n.ocRemoteHostsIntro),
-      actions: [
-        if (signedIn)
-          GlassIconButton(
-            icon: AppIcons.refresh,
-            tooltip: l10n.remoteRefreshHosts,
-            onPressed: refreshing ? null : () => unawaited(ref.read(relayAccountProvider.notifier).refresh()),
+    Widget retrySsh() => SettingsTile(
+      key: const ValueKey('retry-ssh-host-list'),
+      icon: AppIcons.refresh,
+      title: l10n.commonRetry,
+      subtitle: l10n.commonFailedTryAgain,
+      onTap: () => unawaited(ref.read(hostsProvider.notifier).ready),
+    );
+    if (gateway != null) {
+      return AppPage.list(
+        title: l10n.commonRemoteHost,
+        subtitle: Text(l10n.ocRemoteHostsIntro),
+        children: [
+          SettingsSection(
+            children: [
+              SettingsTile(
+                key: const ValueKey('dsh-pocket-entry'),
+                icon: AppIcons.remoteHost,
+                tinted: false,
+                title: l10n.ocPocketTitle,
+                subtitle: 'DSH Pocket · HTTPS',
+                onTap: gateway.onRemotePick,
+              ),
+            ],
           ),
-        const AskAiButton(AskAiTopic.remote),
-      ],
-      children: [
-        const _AccountCard(),
-        if (gateway?.active != true) _ActiveCard(active: active),
-        if (gateway != null)
           ListenableBuilder(
             listenable: gateway.changes ?? const AlwaysStoppedAnimation(0),
             builder: (context, _) => SettingsSection(
@@ -209,6 +210,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
                       if (mounted) setState(() {});
                     },
                   ),
+                if (readFailed) retrySsh(),
                 for (final h in ssh.where((h) => h.gatewayOnly))
                   _SshRow(
                     config: h,
@@ -224,23 +226,38 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
               ],
             ),
           ),
+        ],
+      );
+    }
+    final active = ref.watch(activeHostProvider);
+    final (signedIn, refreshing) = ref.watch(
+      relayAccountProvider.select((a) => (a.value?.signedIn ?? false, a.value?.refreshing ?? false)),
+    );
+    return AppPage.list(
+      title: l10n.commonRemoteHost,
+      subtitle: Text(l10n.remoteHostsIntro),
+      actions: [
+        if (signedIn)
+          GlassIconButton(
+            icon: AppIcons.refresh,
+            tooltip: l10n.remoteRefreshHosts,
+            onPressed: refreshing ? null : () => unawaited(ref.read(relayAccountProvider.notifier).refresh()),
+          ),
+        const AskAiButton(AskAiTopic.remote),
+      ],
+      children: [
+        const _AccountCard(),
+        _ActiveCard(active: active),
         if (signedIn) _RelayHostsSection(onUse: (h) => unawaited(_use(h)), onOffline: _useOffline),
         SettingsSection(
           title: l10n.remoteSshHosts,
           footer: Text(l10n.remoteSshRequirements),
           children: [
-            if (readFailed)
-              SettingsTile(
-                key: const ValueKey('retry-ssh-host-list'),
-                icon: AppIcons.refresh,
-                title: l10n.commonRetry,
-                subtitle: l10n.commonFailedTryAgain,
-                onTap: () => unawaited(ref.read(hostsProvider.notifier).ready),
-              ),
+            if (readFailed) retrySsh(),
             for (final h in ssh.where((h) => !h.gatewayOnly))
               _SshRow(
                 config: h,
-                active: gateway?.active != true && active == HostRef.ssh(h.id),
+                active: active == HostRef.ssh(h.id),
                 onTap: () => unawaited(_use(HostRef.ssh(h.id))),
                 onEdit: () => push(SshHostFormPage(existing: h)),
                 onDelete: () async {

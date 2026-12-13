@@ -22,11 +22,10 @@ import 'host_status.dart';
 /// Optional Gateway entry in the same remote-host picker. Protocol state stays isolated.
 class GatewayHostEntry {
   const GatewayHostEntry({
-    required this.name,
-    required this.active,
-    required this.onPick,
     required this.onRemotePick,
-    required this.onConfigure,
+    required this.openPocket,
+    this.name = _emptyGatewayName,
+    this.active = false,
     this.configured,
     this.configureInPlace,
     this.onRemove,
@@ -36,7 +35,11 @@ class GatewayHostEntry {
     this.changes,
     this.addHost,
     this.addSshHost,
+    this.onPick = _emptyGatewayAction,
+    this.onConfigure = _emptyGatewayAction,
   });
+  static String _emptyGatewayName() => 'Gateway';
+  static void _emptyGatewayAction() {}
   final String id;
   final List<GatewayHostEntry> Function()? profiles;
   final Listenable? changes;
@@ -44,7 +47,8 @@ class GatewayHostEntry {
   List<GatewayHostEntry> get hosts => profiles?.call() ?? (hasHost ? [this] : []);
   final String Function() name;
   final bool active;
-  final VoidCallback onPick, onRemotePick, onConfigure;
+  final VoidCallback onRemotePick, openPocket;
+  final VoidCallback onPick, onConfigure;
   final bool Function()? configured;
   final Future<void> Function(BuildContext)? configureInPlace;
   final Future<void> Function()? onRemove;
@@ -107,8 +111,8 @@ class HostChip extends ConsumerWidget {
 /// page.
 Future<void> showHostSheet(BuildContext context, {required VoidCallback onManage}) {
   final container = ProviderScope.containerOf(context, listen: false);
-  unawaited(container.read(hostsProvider.notifier).ready);
   final gateway = container.read(gatewayHostEntryProvider);
+  if (gateway == null) unawaited(container.read(hostsProvider.notifier).ready);
   return showAppSheet<void>(
     context,
     isScrollControlled: true,
@@ -127,29 +131,28 @@ class HostSheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final active = ref.watch(activeHostProvider);
     final gateway = ref.watch(gatewayHostEntryProvider);
-    final ssh = ref.watch(hostsProvider.select((s) => s.ssh.where((h) => !h.gatewayOnly).toList()));
-    final account = ref.watch(relayAccountProvider).value;
+    final active = gateway == null ? ref.watch(activeHostProvider) : null;
+    final ssh = gateway == null
+        ? ref.watch(hostsProvider.select((s) => s.ssh.where((h) => !h.gatewayOnly).toList()))
+        : const <SshHostConfig>[];
+    final account = gateway == null ? ref.watch(relayAccountProvider).value : null;
     final relayHosts = account?.signedIn == true ? account!.hosts : const <RelayHost>[];
+    final manage = gateway != null || ssh.isNotEmpty || relayHosts.isNotEmpty;
 
     Future<void> pick(HostRef host) async {
       if (host == active) {
-        gateway?.onRemotePick();
         Navigator.of(context).pop();
         return;
       }
       final navigator = Navigator.of(context);
       final ok = await activateHost(context, ref, host);
-      if (ok) {
-        gateway?.onRemotePick();
-        if (navigator.mounted) navigator.pop();
-      }
+      if (ok && navigator.mounted) navigator.pop();
     }
 
     // 本机 without its runtime: the row installs it, and switches to it once
     // installed (leaving the install page keeps the current host).
-    final localMissing = ref.watch(localRuntimeProvider.select((s) => s.status.runtimeMissing));
+    final localMissing = gateway == null && ref.watch(localRuntimeProvider.select((s) => s.status.runtimeMissing));
     void installLocal() {
       final navigator = Navigator.of(context);
       navigator.pop();
@@ -171,25 +174,39 @@ class HostSheet extends ConsumerWidget {
                 SheetGroup(
                   margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                   children: [
-                    for (final profile in gateway?.hosts ?? <GatewayHostEntry>[])
+                    if (gateway?.openPocket case final openPocket?)
                       SettingsTile(
-                        key: ValueKey('gateway-host-row-${profile.id}'),
+                        key: const ValueKey('dsh-pocket-entry'),
                         icon: AppIcons.remoteHost,
                         tinted: false,
-                        title: profile.name(),
-                        subtitle: 'Gateway',
-                        trailing: profile.active ? Icon(AppIcons.selected) : null,
+                        title: l10n.ocPocketTitle,
+                        subtitle: 'DSH Pocket · HTTPS',
                         onTap: () {
                           Navigator.of(context).pop();
-                          profile.onPick();
+                          openPocket();
                         },
                       ),
+                    if (gateway != null)
+                      for (final profile in gateway.hosts)
+                        SettingsTile(
+                          key: ValueKey('gateway-host-row-${profile.id}'),
+                          icon: AppIcons.remoteHost,
+                          tinted: false,
+                          title: profile.name(),
+                          subtitle: 'Gateway',
+                          trailing: profile.active ? Icon(AppIcons.selected) : null,
+                          onTap: () {
+                            Navigator.of(context).pop();
+                            profile.onPick();
+                          },
+                        ),
+
                     if (gateway == null && defaultTargetPlatform != TargetPlatform.iOS)
                       _HostRow(
                         host: HostRef.local,
                         title: l10n.commonThisPhone,
                         subtitle: l10n.remoteThisPhoneDsh,
-                        active: active.isLocal,
+                        active: active == HostRef.local,
                         onTap: localMissing ? installLocal : () => pick(HostRef.local),
                       ),
                     for (final h in ssh)
@@ -197,7 +214,7 @@ class HostSheet extends ConsumerWidget {
                         host: HostRef.ssh(h.id),
                         title: h.name,
                         subtitle: 'SSH · ${h.address}',
-                        active: gateway?.active != true && active == HostRef.ssh(h.id),
+                        active: active == HostRef.ssh(h.id),
                         onTap: () => pick(HostRef.ssh(h.id)),
                       ),
                     for (final h in relayHosts)
@@ -207,7 +224,7 @@ class HostSheet extends ConsumerWidget {
                         subtitle: h.platform == null
                             ? l10n.remoteRemoteLabel
                             : l10n.remoteRemotePlatform(RelayHost.platformLabel(h.platform!)),
-                        active: gateway?.active != true && active == HostRef.relay(h.id),
+                        active: active == HostRef.relay(h.id),
                         relay: h,
                         onTap: () => pick(HostRef.relay(h.id, name: h.name)),
                       ),
@@ -225,12 +242,10 @@ class HostSheet extends ConsumerWidget {
                   margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                   children: [
                     SettingsTile(
-                      icon: ssh.isEmpty && relayHosts.isEmpty ? AppIcons.add : AppIcons.configure,
+                      icon: manage ? AppIcons.configure : AppIcons.add,
                       tinted: false,
-                      title: gateway != null || ssh.isNotEmpty || relayHosts.isNotEmpty
-                          ? l10n.remoteManageHosts
-                          : l10n.remoteConnectComputer,
-                      subtitle: ssh.isEmpty && relayHosts.isEmpty ? l10n.remoteConnectionMethods : null,
+                      title: manage ? l10n.remoteManageHosts : l10n.remoteConnectComputer,
+                      subtitle: manage ? null : l10n.remoteConnectionMethods,
                       onTap: () {
                         Navigator.of(context).pop();
                         onManage();

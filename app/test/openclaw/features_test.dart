@@ -132,7 +132,20 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(home(c, buildLightTheme()));
     await tester.pumpAndSettle();
-    tester.state<ClawHomeState>(find.byType(ClawHome)).openSettings(features: true);
+    final state = tester.state<ClawHomeState>(find.byType(ClawHome));
+    Navigator.of(state.context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => GatewayFeaturesPage(
+          controller: c,
+          onSettings: () => state.openSettings(),
+          onSearch: state.searchSessions,
+          onModels: state.chooseModel,
+          onHosts: state.manageHosts,
+          onWeb: state.openGatewayWeb,
+          onExport: () {},
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -144,7 +157,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('nine-dot entry opens DSH-style hub, not plain settings', (tester) async {
+  testWidgets('isolated hub renders details without a chat drawer entry', (tester) async {
     await openHub(tester);
     expect(find.byType(GatewayFeaturesPage), findsOneWidget);
     expect(find.byType(TileGrid), findsWidgets);

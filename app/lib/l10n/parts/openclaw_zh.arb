@@ -243,5 +243,7 @@
         "type": "int"
       }
     }
-  }
+  },
+  "ocPocketTitle": "DSH Pocket",
+  "ocPocketHttpsOnly": "仅连接聊天所需的 Pocket 地址（HTTPS）"
 }

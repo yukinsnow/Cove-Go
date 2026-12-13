@@ -14715,6 +14715,12 @@ class L10nZh extends L10n {
   }
 
   @override
+  String get ocPocketTitle => 'DSH Pocket';
+
+  @override
+  String get ocPocketHttpsOnly => '仅连接聊天所需的 Pocket 地址（HTTPS）';
+
+  @override
   String get performanceTitle => '性能';
 
   @override

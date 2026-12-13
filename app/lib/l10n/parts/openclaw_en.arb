@@ -243,5 +243,7 @@
         "type": "int"
       }
     }
-  }
+  },
+  "ocPocketTitle": "DSH Pocket",
+  "ocPocketHttpsOnly": "HTTPS address for DSH Pocket chat"
 }

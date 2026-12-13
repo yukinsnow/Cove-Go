@@ -19,32 +19,26 @@ import '../ui/common/status_dot.dart';
 import '../ui/common/typing_indicator.dart';
 import 'controller.dart';
 import '../ui/chat/widgets/thinking_pill.dart';
-import 'about_page.dart';
-import 'appearance_settings.dart';
-import 'mascot_settings.dart';
-import 'mascot_stage.dart';
+import 'ssh_tunnel.dart';
+import '../ui/remote/host_key_dialog.dart';
+import 'session_details.dart';
+import 'feature_data.dart' show GatewayFeatureScope;
+import 'workspaces.dart' show GatewayWorkspaceSwitcher, showGatewayWorkspaces;
 import 'live_steps.dart';
-import 'package:dsh_client/dsh_client.dart' show ToolChatItem;
-import 'images.dart';
-import 'attachments.dart';
 import 'received_file.dart';
 import 'interaction_sheets.dart';
-import 'session_details.dart';
-import '../ui/chat/widgets/plus_panel.dart' show AttachSource;
-import 'feature_data.dart';
-import 'workspaces.dart';
-import 'features.dart';
-import 'feature_export.dart';
-import 'ssh_tunnel.dart';
+import 'images.dart';
+import 'attachments.dart';
 import '../state/hosts_state.dart';
 import '../state/settings_state.dart';
 import '../state/attachments.dart' show maxAttachments;
 import '../remote/ssh/ssh_transport.dart';
 import '../remote/ssh/ssh_link.dart';
-import '../ui/remote/host_key_dialog.dart';
 import '../ui/remote/ssh_host_form.dart';
 import '../ui/remote/host_switcher.dart';
 import '../ui/remote/remote_screen.dart';
+import '../ui/web/web_view_page.dart';
+import '../ui/settings/settings_widgets.dart';
 import '../ui/shell/sessions_drawer.dart'
     show IdentityBar, HostIdentityPresentation, DrawerBrandHeader, SessionDrawerSurface;
 import '../ui/shell/drawer/drawer_filter_bar.dart';
@@ -52,9 +46,10 @@ import '../ui/shell/adaptive/adaptive_layout.dart';
 
 import 'dart:math' as math;
 
-import '../ui/settings/settings_widgets.dart';
+import 'package:dsh_client/dsh_client.dart' show ToolChatItem;
+
+import '../ui/chat/widgets/plus_panel.dart' show AttachSource;
 import '../ui/shell/session_search_page.dart';
-import '../ui/web/web_view_page.dart';
 
 /// Native gallery selection; overridden by widget tests without platform UI.
 final gatewayImagePickerProvider = Provider<Future<List<XFile>> Function(int limit)>((ref) {
@@ -469,25 +464,8 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
     );
   }
 
-  void openSettings({bool features = false}) {
+  void openSettings() {
     closeSidebar();
-    if (features) {
-      Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (page) => GatewayFeaturesPage(
-            controller: c,
-            onSettings: () => openSettings(),
-            onSearch: searchSessions,
-            onModels: chooseModel,
-            onHosts: manageHosts,
-            onWeb: () => openGatewayWeb(from: page),
-            onExport: () =>
-                Navigator.of(page).push<void>(MaterialPageRoute(builder: (_) => GatewayExportPage(controller: c))),
-          ),
-        ),
-      );
-      return;
-    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (pageContext) {
@@ -500,39 +478,20 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
                 children: [
                   SettingsTile(
                     icon: AppIcons.remoteHost,
-                    title: l.remoteSwitchHost,
-                    subtitle: hostName,
-                    onTap: () {
-                      Navigator.of(pageContext).pop();
-                      switchHost();
-                    },
-                  ),
-                  SettingsTile(
-                    icon: AppIcons.configure,
                     title: l.remoteManageHosts,
                     onTap: () {
                       Navigator.of(pageContext).pop();
                       manageHosts();
                     },
                   ),
-                ],
-              ),
-              const RemoteAppearanceSettings(),
-              SettingsSection(
-                title: l.commonSettings,
-                children: [
-                  SettingsTile(icon: AppIcons.translate, title: l.ocEnglish, onTap: widget.onLanguage),
                   SettingsTile(
-                    icon: AppIcons.info,
-                    title: l.remoteAboutTitle,
-                    onTap: () =>
-                        Navigator.of(pageContext)
-                            .push(MaterialPageRoute<void>(builder: (_) => const RemoteAboutPage())),
-                  ),
-                  SettingsTile(
-                    icon: AppIcons.info,
-                    title: l.ocLicenses,
-                    onTap: () => showLicensePage(context: pageContext, applicationName: 'Cove-Go'),
+                    icon: AppIcons.configure,
+                    title: l.remoteConnectComputer,
+                    subtitle: hostName,
+                    onTap: () {
+                      Navigator.of(pageContext).pop();
+                      settings();
+                    },
                   ),
                 ],
               ),
@@ -547,7 +506,7 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
     final l = context.l10n;
     final top = <Widget>[
       DrawerBrandHeader(
-        onWeb: openGatewayWeb,
+        showWeb: false,
         onNewChat: () {
           closeSidebar();
           if (c.connected) {
@@ -633,7 +592,6 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
           ),
           onHost: switchHost,
           onLocalDetails: () => openSettings(),
-          onFeatures: () => openSettings(features: true),
           onSettings: () => openSettings(),
         ),
       ],
@@ -925,183 +883,178 @@ class ClawHomeState extends ConsumerState<ClawHome> with WidgetsBindingObserver 
                 child: SessionDrawerSurface(child: sessionList()),
               ),
             Expanded(
-              child: RemoteMascotStage(
-                pet: RemoteMascot.lobster,
-                child: Column(
-                  children: [
-                    if (c.busy && c.messages.isEmpty) const LinearProgressIndicator(),
-                    if (c.readingCache)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                        child: Text(l.ocCachedHistory, style: Theme.of(context).textTheme.bodySmall),
-                      ),
-                    if (c.error.isNotEmpty)
-                      MaterialBanner(
-                        content: SelectableText(c.error),
-                        actions: [
-                          TextButton(onPressed: () => c.connect(c.address, c.token), child: Text(l.ocReconnect)),
-                        ],
-                      ),
-                    Expanded(
-                      child: c.sessionKey.isEmpty && c.visibleMessages.isEmpty
-                          ? Center(
-                              child: SingleChildScrollView(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.hub_outlined, size: 56, color: Theme.of(context).colorScheme.primary),
-                                    const SizedBox(height: 20),
-                                    Text(l.ocWelcome, style: Theme.of(context).textTheme.headlineSmall),
-                                    const SizedBox(height: 8),
-                                    Text(l.ocWelcomeHint),
-                                    const SizedBox(height: 24),
-                                    FilledButton(
-                                      onPressed: c.busy
-                                          ? null
-                                          : c.connected
-                                          ? () => c.guard(c.newSession)
-                                          : settings,
-                                      child: Text(c.connected ? l.ocNew : l.ocConnect),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            )
-                          : RefreshIndicator(
-                              onRefresh: () => c.guard(c.resync),
-                              child: ListView(
-                                key: ValueKey(('gateway-messages', c.sessionKey, c.selectionRevision)),
-                                // Zero is the newest message. A new conversation gets
-                                // a fresh viewport; streaming does not pull a reader
-                                // away from older messages they scrolled up to read.
-                                reverse: true,
-                                controller: scroll,
-                                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                                children: [
-                                  ...messageRows(),
-                                  if (c.steps.isNotEmpty)
-                                    GatewayLiveSteps(
-                                      key: const ValueKey('gateway-live-steps'),
-                                      steps: c.steps,
-                                      running: c.isRunLive,
-                                    ),
-                                  for (final text in c.live.values) bubble({'role': 'assistant', 'content': text}),
-                                  if (c.awaitingReply)
-                                    Padding(
-                                      key: const ValueKey('gateway-awaiting-reply'),
-                                      padding: const EdgeInsets.symmetric(vertical: 12),
-                                      child: Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: Semantics(label: l.chatReplying, child: const TypingIndicator()),
-                                      ),
-                                    ),
-                                ].reversed.toList(),
-                              ),
-                            ),
+              child: Column(
+                children: [
+                  if (c.busy && c.messages.isEmpty) const LinearProgressIndicator(),
+                  if (c.readingCache)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                      child: Text(l.ocCachedHistory, style: Theme.of(context).textTheme.bodySmall),
                     ),
-                    if (c.syncing || c.syncFailed)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        child: Card(
-                          color: Theme.of(context).colorScheme.secondaryContainer,
-                          child: ListTile(
-                            key: const ValueKey('gateway-sync-status'),
-                            leading: const Icon(Icons.info_outline),
-                            title: Text(c.syncFailed ? l.ocSyncFailed : l.stateChatSynchronizing),
-                            trailing: TextButton(
-                              key: const ValueKey('gateway-sync-retry'),
-                              onPressed: c.resyncing || !c.connected ? null : () => c.guard(c.resync),
-                              child: Text(l.ocResync),
+                  if (c.error.isNotEmpty)
+                    MaterialBanner(
+                      content: SelectableText(c.error),
+                      actions: [TextButton(onPressed: () => c.connect(c.address, c.token), child: Text(l.ocReconnect))],
+                    ),
+                  Expanded(
+                    child: c.sessionKey.isEmpty && c.visibleMessages.isEmpty
+                        ? Center(
+                            child: SingleChildScrollView(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.hub_outlined, size: 56, color: Theme.of(context).colorScheme.primary),
+                                  const SizedBox(height: 20),
+                                  Text(l.ocWelcome, style: Theme.of(context).textTheme.headlineSmall),
+                                  const SizedBox(height: 8),
+                                  Text(l.ocWelcomeHint),
+                                  const SizedBox(height: 24),
+                                  FilledButton(
+                                    onPressed: c.busy
+                                        ? null
+                                        : c.connected
+                                        ? () => c.guard(c.newSession)
+                                        : settings,
+                                    child: Text(c.connected ? l.ocNew : l.ocConnect),
+                                  ),
+                                ],
+                              ),
                             ),
+                          )
+                        : RefreshIndicator(
+                            onRefresh: () => c.guard(c.resync),
+                            child: ListView(
+                              key: ValueKey(('gateway-messages', c.sessionKey, c.selectionRevision)),
+                              // Zero is the newest message. A new conversation gets
+                              // a fresh viewport; streaming does not pull a reader
+                              // away from older messages they scrolled up to read.
+                              reverse: true,
+                              controller: scroll,
+                              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                              children: [
+                                ...messageRows(),
+                                if (c.steps.isNotEmpty)
+                                  GatewayLiveSteps(
+                                    key: const ValueKey('gateway-live-steps'),
+                                    steps: c.steps,
+                                    running: c.isRunLive,
+                                  ),
+                                for (final text in c.live.values) bubble({'role': 'assistant', 'content': text}),
+                                if (c.awaitingReply)
+                                  Padding(
+                                    key: const ValueKey('gateway-awaiting-reply'),
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Semantics(label: l.chatReplying, child: const TypingIndicator()),
+                                    ),
+                                  ),
+                              ].reversed.toList(),
+                            ),
+                          ),
+                  ),
+                  if (c.syncing || c.syncFailed)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: Card(
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        child: ListTile(
+                          key: const ValueKey('gateway-sync-status'),
+                          leading: const Icon(Icons.info_outline),
+                          title: Text(c.syncFailed ? l.ocSyncFailed : l.stateChatSynchronizing),
+                          trailing: TextButton(
+                            key: const ValueKey('gateway-sync-retry'),
+                            onPressed: c.resyncing || !c.connected ? null : () => c.guard(c.resync),
+                            child: Text(l.ocResync),
                           ),
                         ),
                       ),
-                    SafeArea(
-                      top: false,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                        child: TextFieldTapRegion(
-                          onTapOutside: (_) => composerFocus.unfocus(),
-                          child: Composer(
-                            controller: input,
-                            returnKeySends: ref.watch(settingsProvider.select((s) => s.returnKeySends)),
-                            focusNode: composerFocus,
-                            connected: c.connected && !c.syncing && !c.syncFailed,
-                            running: c.live.isNotEmpty || c.awaitingReply,
-                            busy: c.sending,
-                            placeholder: c.syncing ? l.stateChatSynchronizing : l.ocHint,
-                            maxLines: Composer.linesFor(context),
-                            onSend: send,
-                            onStop: () => c.guard(c.abort),
-                            onSendOptions: sendOptions,
-                            accessory: IconButton(
-                              // Match the composer's 40dp text and send-key row.
-                              style: IconButton.styleFrom(
-                                minimumSize: const Size(40, 40),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              tooltip: l.ocQueue,
-                              onPressed: sendOptions,
-                              icon: const Icon(AppIcons.queued, size: 20),
+                    ),
+                  SafeArea(
+                    top: false,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                      child: TextFieldTapRegion(
+                        onTapOutside: (_) => composerFocus.unfocus(),
+                        child: Composer(
+                          controller: input,
+                          returnKeySends: ref.watch(settingsProvider.select((s) => s.returnKeySends)),
+                          focusNode: composerFocus,
+                          connected: c.connected && !c.syncing && !c.syncFailed,
+                          running: c.live.isNotEmpty || c.awaitingReply,
+                          busy: c.sending,
+                          placeholder: c.syncing ? l.stateChatSynchronizing : l.ocHint,
+                          maxLines: Composer.linesFor(context),
+                          onSend: send,
+                          onStop: () => c.guard(c.abort),
+                          onSendOptions: sendOptions,
+                          accessory: IconButton(
+                            // Match the composer's 40dp text and send-key row.
+                            style: IconButton.styleFrom(
+                              minimumSize: const Size(40, 40),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            hasAttachments: attachments.isNotEmpty,
-                            leading: IconButton(
-                              // Match the composer's 40dp text and send-key row.
-                              style: IconButton.styleFrom(
-                                minimumSize: const Size(40, 40),
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              tooltip: l.ocAttach,
-                              onPressed: c.connected ? attach : null,
-                              icon: const Icon(AppIcons.add),
+                            tooltip: l.ocQueue,
+                            onPressed: sendOptions,
+                            icon: const Icon(AppIcons.queued, size: 20),
+                          ),
+                          hasAttachments: attachments.isNotEmpty,
+                          leading: IconButton(
+                            // Match the composer's 40dp text and send-key row.
+                            style: IconButton.styleFrom(
+                              minimumSize: const Size(40, 40),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            tray: attachments.isEmpty
-                                ? null
-                                : Wrap(
-                                    children: [
-                                      for (var i = 0; i < attachments.length; i++)
-                                        Stack(
-                                          children: [
-                                            Padding(
-                                              padding: const EdgeInsets.all(4),
-                                              child: attachments[i]['type'] != 'image'
-                                                  ? GatewayFileTile(file: attachments[i])
-                                                  : GatewayImage(
-                                                      block: {
-                                                        'type': 'image',
-                                                        'fileName': attachments[i]['fileName'],
-                                                        'data': attachments[i]['content'],
-                                                      },
-                                                      client: c.client,
-                                                      sessionKey: c.sessionKey,
-                                                      size: 72,
-                                                    ),
-                                            ),
-                                            Positioned(
-                                              right: 0,
-                                              top: 0,
-                                              child: IconButton.filledTonal(
-                                                tooltip: l.ocRemove,
-                                                onPressed: () => setState(() => attachments.removeAt(i)),
-                                                icon: const Icon(AppIcons.close, size: 16),
-                                                style: IconButton.styleFrom(
-                                                  minimumSize: const Size(28, 28),
-                                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                                  padding: EdgeInsets.zero,
-                                                ),
+                            tooltip: l.ocAttach,
+                            onPressed: c.connected ? attach : null,
+                            icon: const Icon(AppIcons.add),
+                          ),
+                          tray: attachments.isEmpty
+                              ? null
+                              : Wrap(
+                                  children: [
+                                    for (var i = 0; i < attachments.length; i++)
+                                      Stack(
+                                        children: [
+                                          Padding(
+                                            padding: const EdgeInsets.all(4),
+                                            child: attachments[i]['type'] != 'image'
+                                                ? GatewayFileTile(file: attachments[i])
+                                                : GatewayImage(
+                                                    block: {
+                                                      'type': 'image',
+                                                      'fileName': attachments[i]['fileName'],
+                                                      'data': attachments[i]['content'],
+                                                    },
+                                                    client: c.client,
+                                                    sessionKey: c.sessionKey,
+                                                    size: 72,
+                                                  ),
+                                          ),
+                                          Positioned(
+                                            right: 0,
+                                            top: 0,
+                                            child: IconButton.filledTonal(
+                                              tooltip: l.ocRemove,
+                                              onPressed: () => setState(() => attachments.removeAt(i)),
+                                              icon: const Icon(AppIcons.close, size: 16),
+                                              style: IconButton.styleFrom(
+                                                minimumSize: const Size(28, 28),
+                                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                padding: EdgeInsets.zero,
                                               ),
                                             ),
-                                          ],
-                                        ),
-                                    ],
-                                  ),
-                          ),
+                                          ),
+                                        ],
+                                      ),
+                                  ],
+                                ),
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ],

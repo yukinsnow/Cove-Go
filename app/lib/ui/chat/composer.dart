@@ -537,10 +537,11 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
     final textStyle = theme.textTheme.bodyLarge?.copyWith(fontSize: _fontSize, height: _lineHeight);
-    // One line centred in the keys' 40: the padding that makes it so, at
+    // One line centred in the keys: the padding that makes it so, at
     // the current text size (very large text just grows the row).
     final line = MediaQuery.textScalerOf(context).scale(_fontSize) * _lineHeight;
-    final textPad = math.max(4.0, (_keySize - line) / 2);
+    final keyHeight = widget.footer == null ? 40.0 : _keySize;
+    final textPad = math.max(4.0, (keyHeight - line) / 2);
     final voice = widget.voice;
     voice?.ensureFresh();
     final themeStyle = DshThemeStyle.of(context);
@@ -736,7 +737,7 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                   padding: const EdgeInsetsDirectional.only(end: _keyGap),
                   child: _SendButton(mode: _KeyMode.mic, busy: false, enabled: true, onTap: _startVoice),
                 ),
-              sendKey,
+              if (footer == null) SizedBox(height: keyHeight, child: Center(child: sendKey)) else sendKey,
             ];
             final row = footer == null
                 ? Row(
@@ -816,8 +817,9 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                   ),
               ],
             );
+            final verticalGap = footer == null ? 8.0 : _keyGap;
             final padded = Padding(
-              padding: EdgeInsets.fromLTRB(leading == null ? 18 : _keyGap, _keyGap, _keyGap, _keyGap),
+              padding: EdgeInsets.fromLTRB(leading == null ? 18 : _keyGap, verticalGap, _keyGap, verticalGap),
               child: content,
             );
             final closedBeamRadius = themeStyle.pack == null ? AppShape.xl : themeStyle.composerRadius;
