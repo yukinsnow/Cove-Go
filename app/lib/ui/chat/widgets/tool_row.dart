@@ -259,7 +259,16 @@ class _ToolHeader extends StatelessWidget {
           children: [
             if (blocked) const _LockGlyph() else ToolGlyph(name: name, size: StreamRow.lead),
             const SizedBox(width: StreamRow.gap),
-            TextShimmer(verb, style: StreamRow.label(context), active: trail.kind == 'spinner', exclusive: true),
+            Flexible(
+              child: TextShimmer(
+                verb,
+                style: StreamRow.label(context),
+                active: trail.kind == 'spinner',
+                exclusive: true,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
             if (summary.isNotEmpty) ...[
               const StreamDot(),
               Expanded(
