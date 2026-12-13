@@ -8,14 +8,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../remote/ssh/ssh_link.dart';
-import '../../state/android_features.dart';
+import '../../remote/ssh/ssh_transport.dart';
 import '../../state/attachments.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
-import '../common/field_paste.dart';
 import '../providers/provider_widgets.dart' show FormFieldBlock, FormFieldGroup;
 import '../common/app_dialog.dart';
-import '../settings/credential_recovery_dialog.dart';
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
@@ -29,10 +27,11 @@ import '../common/brief_notice.dart';
 /// Add or edit an SSH host, with a "测试连接" that runs the real connect flow
 /// and shows each step.
 class SshHostFormPage extends ConsumerStatefulWidget {
-  const SshHostFormPage({super.key, this.existing, this.initialStatus});
+  const SshHostFormPage({super.key, this.existing, this.initialStatus, this.gatewayOnly = false});
 
   /// Null to add a new host.
   final SshHostConfig? existing;
+  final bool gatewayOnly;
 
   /// Pre-filled test progress (goldens).
   @visibleForTesting
@@ -42,7 +41,7 @@ class SshHostFormPage extends ConsumerStatefulWidget {
   ConsumerState<SshHostFormPage> createState() => _SshHostFormPageState();
 }
 
-class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPaste<SshHostFormPage> {
+class _SshHostFormPageState extends ConsumerState<SshHostFormPage> {
   late final String _id = widget.existing?.id ?? SshHostConfig.newId();
   late final _name = TextEditingController(text: widget.existing?.name ?? '');
   late final _host = TextEditingController(text: widget.existing?.host ?? '');
@@ -67,6 +66,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   late String? _keyFor = widget.existing == null ? null : '${widget.existing!.host}:${widget.existing!.port}';
   bool _obscure = true;
   bool _saving = false;
+  bool _gatewayTesting = false;
   bool _secretsLoaded = false;
 
   /// A problem that isn't about one field (saving failed).
@@ -247,6 +247,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     final keyValid = _keyFor == '$host:$port';
     return SshHostConfig(
       id: _id,
+      gatewayOnly: widget.existing?.gatewayOnly ?? widget.gatewayOnly,
       name: _name.text.trim().isEmpty ? host : _name.text.trim(),
       host: host,
       port: port!,
@@ -278,6 +279,43 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     FocusManager.instance.primaryFocus?.unfocus();
     final config = _draft();
     if (config == null) return;
+    if (config.gatewayOnly) {
+      _gatewayTesting = true;
+      setState(() => _testStatus = const HostLinkStatus(HostLinkPhase.connecting, step: HostLinkStep.connect));
+      try {
+        final transport = await ref.read(sshTransportFactoryProvider)(SshConnectParams.of(config, _secrets), (
+          key,
+        ) async {
+          if (config.hostKeyFingerprint != null) {
+            return config.hostKeyFingerprint == key.fingerprint && config.hostKeyType == key.type;
+          }
+          if (!mounted ||
+              !await confirmHostKey(context, HostKeyPrompt(hostName: config.name, address: config.address, key: key))) {
+            return false;
+          }
+          if (!mounted) return false;
+          setState(() {
+            _keyType = key.type;
+            _keyFingerprint = key.fingerprint;
+            _keyFor = '${config.host}:${config.port}';
+          });
+          return true;
+        });
+        transport.close();
+        if (mounted) setState(() => _testStatus = const HostLinkStatus(HostLinkPhase.connected));
+      } catch (_) {
+        if (mounted) {
+          setState(
+            () => _testStatus = HostLinkStatus(
+              HostLinkPhase.failed,
+              error: HostLinkError(HostLinkErrorKind.unreachable, context.l10n.ocSshTestFailed),
+            ),
+          );
+        }
+      }
+      if (mounted) setState(() => _gatewayTesting = false);
+      return;
+    }
     await _testSub?.cancel();
     await _test?.close();
     final secrets = _secrets;
@@ -361,11 +399,7 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
       }
       Navigator.of(context).pop(config);
     } catch (e) {
-      if (mounted) {
-        setState(() => _formError = context.l10n.commonSaveFailed);
-        // Cleared or not, nothing was saved: the form stays filled in.
-        await offerCredentialRecovery(context, ref, e);
-      }
+      if (mounted) setState(() => _formError = context.l10n.commonSaveFailed);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -433,8 +467,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
   }
 
   Future<void> _pasteKey() async {
-    final text = await readClipboard();
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
+    final text = data?.text;
     if (text != null && text.trim().isNotEmpty) setState(() => _privateKey.text = text.trim());
   }
 
@@ -470,12 +505,12 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final colors = DshColors.of(context);
-    final testing = _test != null;
+    final testing = _test != null || _gatewayTesting;
     final mono = AppType.mono(size: 15, color: scheme.onSurface, height: 1.4);
 
     final page = AppPage.list(
       title: _editing ? l10n.remoteEditHost : l10n.remoteAddSshHost,
-      subtitle: _editing ? null : Text(l10n.remoteSshHostIntro),
+      subtitle: _editing ? null : Text(widget.gatewayOnly ? l10n.ocSshGatewayHelp : l10n.remoteSshHostIntro),
       // One column, not a lazy list: every field stays built so the first one
       // with a problem can be scrolled into view.
       children: [
@@ -561,14 +596,9 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
             ),
             SettingsSection(
               title: l10n.remoteAuthentication,
-              footer: Text(switch ((_auth == SshAuthMethod.password, ref.watch(operatingSystemProvider))) {
-                (true, 'ohos') => l10n.harmonyPasswordStorageHelp,
-                (false, 'ohos') => l10n.harmonyKeyStorageHelp,
-                (true, 'ios') => l10n.remotePasswordStorageHelpIos,
-                (false, 'ios') => l10n.remoteKeyStorageHelpIos,
-                (true, _) => l10n.remotePasswordStorageHelp,
-                (false, _) => l10n.remoteKeyStorageHelp,
-              }),
+              footer: Text(
+                _auth == SshAuthMethod.password ? l10n.remotePasswordStorageHelp : l10n.remoteKeyStorageHelp,
+              ),
               children: [
                 FormFieldGroup(
                   children: [
@@ -652,101 +682,102 @@ class _SshHostFormPageState extends ConsumerState<SshHostFormPage> with FieldPas
                 ),
               ],
             ),
-            SettingsSection(
-              title: 'DSH',
-              footer: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(text: installHint.first),
-                    TextSpan(
-                      text: installCommand,
-                      style: AppType.monoLabel(color: scheme.onSurfaceVariant),
-                    ),
-                    TextSpan(text: installHint.last),
-                  ],
-                ),
-              ),
-              children: [
-                FormFieldGroup(
-                  children: [
-                    FormFieldBlock(
-                      label: l10n.remoteDshMode,
-                      helper: _dshMode == SshDshMode.managed ? l10n.remoteManagedHelp : l10n.remoteAttachOnlyHelp,
-                      child: SegmentedPill<SshDshMode>(
-                        segments: [
-                          PillSegment(SshDshMode.managed, l10n.remoteManaged),
-                          PillSegment(SshDshMode.attachOnly, l10n.remoteAttachOnly),
-                        ],
-                        selected: _dshMode,
-                        onChanged: (v) => setState(() {
-                          _dshMode = v;
-                          _testStatus = null;
-                        }),
+            if (!(widget.existing?.gatewayOnly ?? widget.gatewayOnly))
+              SettingsSection(
+                title: 'DSH',
+                footer: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(text: installHint.first),
+                      TextSpan(
+                        text: installCommand,
+                        style: AppType.monoLabel(color: scheme.onSurfaceVariant),
                       ),
-                    ),
-                    if (_dshMode == SshDshMode.managed)
+                      TextSpan(text: installHint.last),
+                    ],
+                  ),
+                ),
+                children: [
+                  FormFieldGroup(
+                    children: [
                       FormFieldBlock(
-                        label: l10n.remoteStartCommand,
-                        helper: l10n.remoteStartCommandHelp,
-                        child: TextField(controller: _command, autocorrect: false, style: mono),
-                      )
-                    else ...[
-                      FormFieldBlock(
-                        key: _fieldKeys[_F.remotePort],
-                        error: _errors[_F.remotePort],
-                        label: l10n.remoteDshPort,
-                        child: TextField(
-                          controller: _remotePort,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                          style: mono,
-                          onChanged: (_) => _edited(_F.remotePort),
+                        label: l10n.remoteDshMode,
+                        helper: _dshMode == SshDshMode.managed ? l10n.remoteManagedHelp : l10n.remoteAttachOnlyHelp,
+                        child: SegmentedPill<SshDshMode>(
+                          segments: [
+                            PillSegment(SshDshMode.managed, l10n.remoteManaged),
+                            PillSegment(SshDshMode.attachOnly, l10n.remoteAttachOnly),
+                          ],
+                          selected: _dshMode,
+                          onChanged: (v) => setState(() {
+                            _dshMode = v;
+                            _testStatus = null;
+                          }),
                         ),
                       ),
+                      if (_dshMode == SshDshMode.managed)
+                        FormFieldBlock(
+                          label: l10n.remoteStartCommand,
+                          helper: l10n.remoteStartCommandHelp,
+                          child: TextField(controller: _command, autocorrect: false, style: mono),
+                        )
+                      else ...[
+                        FormFieldBlock(
+                          key: _fieldKeys[_F.remotePort],
+                          error: _errors[_F.remotePort],
+                          label: l10n.remoteDshPort,
+                          child: TextField(
+                            controller: _remotePort,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            style: mono,
+                            onChanged: (_) => _edited(_F.remotePort),
+                          ),
+                        ),
+                        FormFieldBlock(
+                          key: _fieldKeys[_F.attachToken],
+                          error: _errors[_F.attachToken],
+                          label: l10n.remoteDshToken,
+                          helper: l10n.remoteDshTokenHelp,
+                          child: TextField(
+                            controller: _attachToken,
+                            obscureText: true,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            enableIMEPersonalizedLearning: false,
+                            onChanged: (_) => _edited(_F.attachToken),
+                          ),
+                        ),
+                      ],
                       FormFieldBlock(
-                        key: _fieldKeys[_F.attachToken],
-                        error: _errors[_F.attachToken],
-                        label: l10n.remoteDshToken,
-                        helper: l10n.remoteDshTokenHelp,
+                        label: l10n.remoteWorkingDirectory,
+                        helper: _dshMode == SshDshMode.attachOnly
+                            ? l10n.remoteAttachWorkingDirectoryHelp
+                            : l10n.remoteWorkingDirectoryHelp,
                         child: TextField(
-                          controller: _attachToken,
-                          obscureText: true,
+                          controller: _cwd,
                           autocorrect: false,
-                          enableSuggestions: false,
-                          enableIMEPersonalizedLearning: false,
-                          onChanged: (_) => _edited(_F.attachToken),
+                          style: mono,
+                          decoration: InputDecoration(
+                            hintText: _dshMode == SshDshMode.attachOnly ? '/srv/code' : '~/code',
+                          ),
                         ),
                       ),
                     ],
-                    FormFieldBlock(
-                      label: l10n.remoteWorkingDirectory,
-                      helper: _dshMode == SshDshMode.attachOnly
-                          ? l10n.remoteAttachWorkingDirectoryHelp
-                          : l10n.remoteWorkingDirectoryHelp,
-                      child: TextField(
-                        controller: _cwd,
-                        autocorrect: false,
-                        style: mono,
-                        decoration: InputDecoration(
-                          hintText: _dshMode == SshDshMode.attachOnly ? '/srv/code' : '~/code',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                SettingsSwitchTile(
-                  title: l10n.remoteSshCompression,
-                  subtitle: l10n.remoteSshCompressionHelp,
-                  value: _compression,
-                  onChanged: (v) => setState(() => _compression = v),
-                ),
-                if (_dshMode == SshDshMode.managed)
-                  TextButton(
-                    onPressed: testing || _saving ? null : _confirmRestart,
-                    child: Text(l10n.remoteRestartManaged),
                   ),
-              ],
-            ),
+                  SettingsSwitchTile(
+                    title: l10n.remoteSshCompression,
+                    subtitle: l10n.remoteSshCompressionHelp,
+                    value: _compression,
+                    onChanged: (v) => setState(() => _compression = v),
+                  ),
+                  if (_dshMode == SshDshMode.managed)
+                    TextButton(
+                      onPressed: testing || _saving ? null : _confirmRestart,
+                      child: Text(l10n.remoteRestartManaged),
+                    ),
+                ],
+              ),
             SettingsSection(
               title: l10n.remoteHostFingerprint,
               children: [

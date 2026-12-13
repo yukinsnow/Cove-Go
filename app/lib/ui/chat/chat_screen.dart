@@ -1264,6 +1264,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   // 附件
 
   Future<void> _attach() async {
+    _focus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    if (!mounted) return;
     final room = maxAttachments - _drafts.length;
     final client = ref.read(activeConnectionProvider).value?.client;
     // A draft or connection that changes away and back still retires this pick.
@@ -1334,7 +1338,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         return;
       }
       if (!ownsDraft()) return;
-      _addDrafts(picked.attachments, problem: picked.problem);
+      final filesAllowed = canStageFiles(ref.read(activeConnectionProvider).value, ref.read(activeHostProvider));
+      _addDrafts(
+        filesAllowed ? picked.attachments : picked.attachments.where((a) => a.isImage).toList(),
+        problem: !filesAllowed && picked.attachments.any((a) => !a.isImage)
+            ? appL10n.stateShareImagesOnly
+            : picked.problem,
+      );
     } finally {
       hostChanges.close();
     }
@@ -2678,6 +2688,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                           settingsProvider.select((s) => s.hardwareEnterSends),
                                         ),
                                         // The send sound plays from _send, once the message has gone.
+                                        returnKeySends: ref.watch(settingsProvider.select((s) => s.returnKeySends)),
                                         sendSound: false,
                                         controller: _input,
                                         groupId: _composerGroup,

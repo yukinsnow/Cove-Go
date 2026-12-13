@@ -57,6 +57,8 @@ import 'adaptive/adaptive_layout.dart' show WindowClass;
 import 'account_notice_card.dart';
 import 'auto_resume_banner.dart';
 import 'drawer_top_line.dart';
+import 'brand_mark.dart' show BrandLockup;
+import '../web/mode_home.dart' show WebModeKey;
 import 'drawer/drawer_actions.dart';
 import 'drawer/drawer_destination.dart';
 import 'drawer/archive_notice.dart';
@@ -375,6 +377,53 @@ class _RenderReportHeight extends RenderProxyBox {
       if (attached && identical(height, target)) target.value = value;
     });
   }
+}
+
+/// Shared brand row for every remote protocol; connection state never swaps
+/// this chrome for a protocol-specific header.
+class DrawerBrandHeader extends StatelessWidget {
+  const DrawerBrandHeader({super.key, required this.onNewChat, this.onWeb});
+  final VoidCallback onNewChat;
+  final VoidCallback? onWeb;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 14, 10, 10),
+    child: Row(
+      children: [
+        const Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: FittedBox(fit: BoxFit.scaleDown, child: BrandLockup(height: 19)),
+          ),
+        ),
+        WebModeKey(onTap: onWeb),
+        const SizedBox(width: 8),
+        NewChatButton(onTap: onNewChat),
+      ],
+    ),
+  );
+}
+
+/// The same glass, corner radius and safe-area treatment for both protocols.
+class SessionDrawerSurface extends StatelessWidget {
+  const SessionDrawerSurface({super.key, required this.child});
+  final Widget child;
+
+  static const radius = BorderRadius.only(
+    topRight: Radius.circular(AppShape.xl),
+    bottomRight: Radius.circular(AppShape.xl),
+  );
+
+  @override
+  Widget build(BuildContext context) => GlassSurface(
+    tier: GlassTier.sheet,
+    borderRadius: radius,
+    child: Material(
+      type: MaterialType.transparency,
+      child: SafeArea(right: false, child: child),
+    ),
+  );
 }
 
 /// "新对话": the drawer's one solid primary element, a 36dp pill.
@@ -980,8 +1029,15 @@ class _RemoteEmptyState extends ConsumerWidget {
   }
 }
 
-/// The drawer's footer: the host icon opens its details; the name and dropdown
-/// switch hosts. 全部功能 and 设置 follow as two equal round buttons.
+/// Protocol-specific host label and status for the shared footer.
+class HostIdentityPresentation {
+  const HostIdentityPresentation({required this.name, required this.status, required this.tone, required this.icon});
+  final String name, status;
+  final StatusTone tone;
+  final IconData icon;
+}
+
+/// The drawer's footer: host details and switcher, followed by equal round keys.
 class IdentityBar extends ConsumerWidget {
   const IdentityBar({
     super.key,
@@ -990,8 +1046,10 @@ class IdentityBar extends ConsumerWidget {
     required this.onSettings,
     this.onSettingsHold,
     this.onLocalDetails,
+    this.presentation,
   });
 
+  final HostIdentityPresentation? presentation;
   final VoidCallback onHost;
 
   /// Local hosts have engine details, not a remote network path.
@@ -1014,9 +1072,16 @@ class IdentityBar extends ConsumerWidget {
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
     final host = ref.watch(activeHostProvider);
-    final name = ref.watch(hostNameProvider(host)) ?? (host.isLocal ? l10n.commonThisPhone : l10n.commonRemoteHost);
-    final view = watchHostStatus(ref, host, showRelayPath: true);
-    final statusLabel = view.label;
+    final name =
+        presentation?.name ??
+        ref.watch(hostNameProvider(host)) ??
+        (host.isLocal ? l10n.commonThisPhone : l10n.commonRemoteHost);
+    final view = presentation == null ? watchHostStatus(ref, host) : null;
+    final link = presentation == null && host.kind == HostKind.relay
+        ? ref.watch(hostLinkStatusProvider(host)).value
+        : null;
+    final path = link?.isConnected == true ? link?.network?.path ?? link?.path : null;
+    final statusLabel = presentation?.status ?? (path == null ? view!.label : path.label);
     final tint = hostKindTint(host.kind);
     return Padding(
       // Same 10 / 20 grid as the rows above: the highlight's edge at 10, the
@@ -1033,8 +1098,16 @@ class IdentityBar extends ConsumerWidget {
                 const SizedBox(width: 6),
                 IconButton(
                   key: const ValueKey('identity-host-details'),
-                  tooltip: host.isLocal ? l10n.phoneEngineTitle : l10n.remoteNetworkDetails,
-                  onPressed: host.isLocal ? onLocalDetails : () => showRemoteNetworkDetails(context, host),
+                  tooltip: presentation != null
+                      ? l10n.ocSettings
+                      : host.isLocal
+                      ? l10n.phoneEngineTitle
+                      : l10n.remoteNetworkDetails,
+                  onPressed: presentation != null
+                      ? onLocalDetails
+                      : host.isLocal
+                      ? onLocalDetails
+                      : () => showRemoteNetworkDetails(context, host),
                   padding: const EdgeInsets.all(4),
                   constraints: const BoxConstraints.tightFor(width: keySize, height: keySize),
                   style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
@@ -1042,7 +1115,11 @@ class IdentityBar extends ConsumerWidget {
                     decoration: ShapeDecoration(color: colors.identity[tint], shape: const CircleBorder()),
                     child: SizedBox.square(
                       dimension: 36,
-                      child: Icon(hostKindIcon(host.kind), size: 19, color: colors.onIdentity[tint]),
+                      child: Icon(
+                        presentation?.icon ?? hostKindIcon(host.kind),
+                        size: 19,
+                        color: colors.onIdentity[tint],
+                      ),
                     ),
                   ),
                 ),
@@ -1076,7 +1153,7 @@ class IdentityBar extends ConsumerWidget {
                                     Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        StatusDot(tone: view.tone, size: 6),
+                                        StatusDot(tone: presentation?.tone ?? view!.tone, size: 6),
                                         const SizedBox(width: 6),
                                         Flexible(
                                           child: AnimatedSwitcher(

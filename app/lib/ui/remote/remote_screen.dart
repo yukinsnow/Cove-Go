@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../openclaw/controller.dart' show HostRemovalException;
 import '../../remote/relay/relay_backend.dart';
 import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_state.dart';
@@ -23,6 +24,8 @@ import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../web/web_view_page.dart';
+import 'host_switcher.dart';
+import 'host_delete_gesture.dart';
 import 'devices_page.dart';
 import 'host_key_dialog.dart';
 import 'host_status.dart';
@@ -45,7 +48,6 @@ import 'session_backup_page.dart';
 /// from 网页版, as on every host (dsh_web_launcher.dart).
 class RemoteScreen extends ConsumerStatefulWidget {
   const RemoteScreen({super.key});
-
   @override
   ConsumerState<RemoteScreen> createState() => _RemoteScreenState();
 }
@@ -64,20 +66,25 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
     });
   }
 
-  void _openConsole() {
+  Future<void> _openConsole() async {
     final l10n = context.l10n;
-    Navigator.of(context).push(
+    final origin = ref.read(relayServerProvider);
+    final url = origin == null ? Uri.parse(AppInfo.remoteConsole) : Uri.parse(origin).resolve('/app');
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => WebViewPage(
-          url: Uri.parse(AppInfo.remoteConsole),
+          url: url,
           title: l10n.remoteConsole,
-          subtitle: 'dsh.r2049.cn',
+          subtitle: url.host,
           allowOpenExternal: true,
           // Android suspends the page in the background and its connection drops.
           reloadAfterBackground: const Duration(seconds: 60),
         ),
       ),
     );
+    if (mounted && ref.read(relayAccountProvider).value?.signedIn == true) {
+      await ref.read(relayAccountProvider.notifier).refresh();
+    }
   }
 
   Future<void> _use(HostRef host) async {
@@ -87,16 +94,24 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
       // the problem, then connect again.
       final failed = ref.read(hostLinkStatusProvider(host)).value?.phase == HostLinkPhase.failed;
       if (!failed) {
+        if (ref.read(hostLinkStatusProvider(host)).value?.phase == HostLinkPhase.reconnecting) {
+          ref.read(remoteConnectionProvider(host).notifier).retry();
+        }
+        ref.read(gatewayHostEntryProvider)?.onRemotePick();
         navigator.maybePop();
         return;
       }
       if (await activateHost(context, ref, host)) {
+        ref.read(gatewayHostEntryProvider)?.onRemotePick();
         ref.read(remoteConnectionProvider(host).notifier).retry();
       }
       return;
     }
     final ok = await activateHost(context, ref, host);
-    if (ok && navigator.mounted) navigator.maybePop();
+    if (ok) {
+      ref.read(gatewayHostEntryProvider)?.onRemotePick();
+      if (navigator.mounted) navigator.maybePop();
+    }
   }
 
   /// An offline host may have come online since the list was read: look
@@ -140,13 +155,14 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
     final ssh = ref.watch(hostsProvider.select((s) => s.ssh));
     final readFailed = ref.watch(hostsProvider.select((s) => s.readError != null));
     final active = ref.watch(activeHostProvider);
+    final gateway = ref.watch(gatewayHostEntryProvider);
     final (signedIn, refreshing) = ref.watch(
       relayAccountProvider.select((a) => (a.value?.signedIn ?? false, a.value?.refreshing ?? false)),
     );
     void push(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
     return AppPage.list(
       title: l10n.commonRemoteHost,
-      subtitle: Text(l10n.remoteHostsIntro),
+      subtitle: Text(gateway == null ? l10n.remoteHostsIntro : l10n.ocRemoteHostsIntro),
       actions: [
         if (signedIn)
           GlassIconButton(
@@ -158,7 +174,56 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
       ],
       children: [
         const _AccountCard(),
-        _ActiveCard(active: active),
+        if (gateway?.active != true) _ActiveCard(active: active),
+        if (gateway != null)
+          ListenableBuilder(
+            listenable: gateway.changes ?? const AlwaysStoppedAnimation(0),
+            builder: (context, _) => SettingsSection(
+              title: 'OpenClaw',
+              children: [
+                for (final profile in gateway.hosts) _GatewayRows(entry: profile),
+                SettingsTile(
+                  key: const ValueKey('add-gateway-host'),
+                  icon: AppIcons.add,
+                  tinted: false,
+                  title: l10n.ocAddGateway,
+                  onTap: () async {
+                    if (gateway.addHost != null) {
+                      await gateway.addHost!(context);
+                    } else if (gateway.configureInPlace != null) {
+                      await gateway.configureInPlace!(context);
+                    } else {
+                      gateway.onConfigure();
+                    }
+                    if (mounted) setState(() {});
+                  },
+                ),
+                if (gateway.addSshHost != null)
+                  SettingsTile(
+                    key: const ValueKey('add-gateway-ssh-host'),
+                    icon: AppIcons.add,
+                    tinted: false,
+                    title: l10n.ocAddGatewaySsh,
+                    onTap: () async {
+                      await gateway.addSshHost!(context);
+                      if (mounted) setState(() {});
+                    },
+                  ),
+                for (final h in ssh.where((h) => h.gatewayOnly))
+                  _SshRow(
+                    config: h,
+                    active: false,
+                    onTap: () => push(SshHostFormPage(existing: h)),
+                    onEdit: () => push(SshHostFormPage(existing: h)),
+                    onDelete: () async {
+                      if (await _confirmHostDelete(context, h.name)) {
+                        await ref.read(hostsProvider.notifier).removeSsh(h.id);
+                      }
+                    },
+                  ),
+              ],
+            ),
+          ),
         if (signedIn) _RelayHostsSection(onUse: (h) => unawaited(_use(h)), onOffline: _useOffline),
         SettingsSection(
           title: l10n.remoteSshHosts,
@@ -172,12 +237,17 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
                 subtitle: l10n.commonFailedTryAgain,
                 onTap: () => unawaited(ref.read(hostsProvider.notifier).ready),
               ),
-            for (final h in ssh)
+            for (final h in ssh.where((h) => !h.gatewayOnly))
               _SshRow(
                 config: h,
-                active: active == HostRef.ssh(h.id),
+                active: gateway?.active != true && active == HostRef.ssh(h.id),
                 onTap: () => unawaited(_use(HostRef.ssh(h.id))),
                 onEdit: () => push(SshHostFormPage(existing: h)),
+                onDelete: () async {
+                  if (await _confirmHostDelete(context, h.name)) {
+                    await ref.read(hostsProvider.notifier).removeSsh(h.id);
+                  }
+                },
               ),
             SettingsTile(
               icon: AppIcons.add,
@@ -194,11 +264,11 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
             // Only meaningful once there is a host to come back to.
             if (ssh.isNotEmpty || signedIn)
               SettingsSwitchTile(
-                key: const ValueKey('remote-auto-connect'),
-                spot: Spots.remoteAutoConnect,
-                subtitle: l10n.remoteAutoConnectOnStartupHint,
-                value: ref.watch(remoteAutoConnectProvider),
-                onChanged: (value) => unawaited(ref.read(remoteAutoConnectProvider.notifier).set(value)),
+                key: const ValueKey('remote-compact-history'),
+                spot: Spots.remoteCompactHistory,
+                subtitle: l10n.remoteCompactHistoryHint,
+                value: ref.watch(remoteCompactHistoryProvider),
+                onChanged: (value) => unawaited(ref.read(remoteCompactHistoryProvider.notifier).set(value)),
               ),
             // Always here: settings search lands on it, signed in or not.
             SettingsSwitchTile(
@@ -232,7 +302,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
               tinted: false,
               title: l10n.remoteWebConsole,
               subtitle: l10n.remoteWebConsoleProvider,
-              onTap: _openConsole,
+              onTap: () => unawaited(_openConsole()),
             ),
           ],
         ),
@@ -339,9 +409,10 @@ class _ActiveCard extends ConsumerWidget {
         active.kind == HostKind.relay &&
         (error?.kind == HostLinkErrorKind.hostKeyMismatch || error?.kind == HostLinkErrorKind.hostKeyUnverified);
     void reconnect() => ref.read(remoteConnectionProvider(active).notifier).retry();
-    final failed = status.phase == HostLinkPhase.failed && error != null;
+    final showError =
+        (status.phase == HostLinkPhase.failed || status.phase == HostLinkPhase.reconnecting) && error != null;
     // No runtime on this phone: 本机 is nowhere to go back to.
-    final canGoLocal = ref.watch(localRuntimeProvider.select((s) => !s.status.runtimeMissing));
+    final canGoLocal = !AppInfo.remoteClient && ref.watch(localRuntimeProvider.select((s) => !s.status.runtimeMissing));
     return OverviewCard(
       leading: OverviewGlyph(hostKindIcon(active.kind), tint: hostKindTint(active.kind)),
       title: Text(l10n.remoteActiveHost(name)),
@@ -368,8 +439,10 @@ class _ActiveCard extends ConsumerWidget {
               label: l10n.remoteSwitchToPhone,
               onPressed: () => ref.read(activeHostProvider.notifier).select(HostRef.local),
             )
+          : status.phase == HostLinkPhase.reconnecting
+          ? _EdgeTextButton(label: l10n.remoteReconnect, onPressed: reconnect)
           : null,
-      footer: failed
+      footer: showError
           ? Padding(
               padding: const EdgeInsets.only(left: OverviewCard.inset, right: OverviewCard.inset - 12),
               child: LinkErrorBox(
@@ -505,31 +578,47 @@ class _EdgeIconButton extends StatelessWidget {
 }
 
 class _SshRow extends ConsumerWidget {
-  const _SshRow({required this.config, required this.active, required this.onTap, required this.onEdit});
+  const _SshRow({
+    required this.config,
+    required this.active,
+    required this.onTap,
+    required this.onEdit,
+    required this.onDelete,
+  });
 
   final SshHostConfig config;
   final bool active;
   final VoidCallback onTap;
   final VoidCallback onEdit;
+  final Future<void> Function() onDelete;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final view = active ? watchHostStatus(ref, HostRef.ssh(config.id)) : null;
-    return Semantics(
-      selected: active,
-      inMutuallyExclusiveGroup: true,
-      child: SettingsTile(
-        icon: hostKindIcon(HostKind.ssh),
-        tinted: false,
-        title: config.name,
-        subtitle: config.address,
-        onTap: onTap,
-        value: view == null ? null : _HostState(view),
-        trailing: _EdgeIconButton(
-          icon: const Icon(AppIcons.configure, size: 20),
-          tooltip: l10n.commonEdit,
-          onPressed: onEdit,
+    return HostDeleteGesture(
+      key: ValueKey('ssh-delete-${config.id}'),
+      onDelete: onDelete,
+      child: Semantics(
+        selected: active,
+        inMutuallyExclusiveGroup: true,
+        child: SettingsTile(
+          icon: hostKindIcon(HostKind.ssh),
+          tinted: false,
+          title: config.name,
+          subtitle: config.address,
+          onTap: onTap,
+          value: view == null ? null : _HostState(view),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _EdgeIconButton(
+                icon: const Icon(AppIcons.configure, size: 20),
+                tooltip: l10n.commonEdit,
+                onPressed: onEdit,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -801,6 +890,80 @@ class _RelayRow extends ConsumerWidget {
         trailing: active ? Icon(AppIcons.selected, size: 20, color: scheme.primary) : const SizedBox(width: 20),
         chevron: false,
       ),
+    );
+  }
+}
+
+Future<bool> _confirmHostDelete(BuildContext context, String name, {bool gateway = false}) async {
+  final l = context.l10n;
+  return await showAppDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text(l.remoteDeleteHostTitle(name)),
+          content: Text(gateway ? l.ocRemoveGatewayHelp : l.remoteDeleteHostBody),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l.commonCancel)),
+            FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l.commonDelete)),
+          ],
+        ),
+      ) ==
+      true;
+}
+
+class _GatewayRows extends StatefulWidget {
+  const _GatewayRows({required this.entry});
+  final GatewayHostEntry entry;
+  @override
+  State<_GatewayRows> createState() => _GatewayRowsState();
+}
+
+class _GatewayRowsState extends State<_GatewayRows> {
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry, l = context.l10n;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        HostDeleteGesture(
+          key: ValueKey('gateway-delete-${entry.id}'),
+          onDelete: () async {
+            if (entry.onRemove == null || !await _confirmHostDelete(context, entry.name(), gateway: true)) return;
+            try {
+              await entry.onRemove!();
+            } catch (e) {
+              if (context.mounted) {
+                final message = e is HostRemovalException ? l.ocRemoveGatewayFailedCode('$e') : l.ocRemoveGatewayFailed;
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+              }
+            }
+          },
+          child: SettingsTile(
+            key: ValueKey('remote-gateway-host-${entry.id}'),
+            icon: AppIcons.remoteHost,
+            tinted: false,
+            title: entry.name(),
+            subtitle: 'OpenClaw Gateway',
+            chevron: false,
+            value: entry.active ? Icon(AppIcons.selected, color: Theme.of(context).colorScheme.primary) : null,
+            onTap: () {
+              Navigator.of(context).maybePop();
+              entry.onPick();
+            },
+            trailing: _EdgeIconButton(
+              icon: const Icon(AppIcons.configure, size: 20),
+              tooltip: l.commonEdit,
+              onPressed: () async {
+                if (entry.configureInPlace != null) {
+                  await entry.configureInPlace!(context);
+                } else {
+                  entry.onConfigure();
+                }
+                if (mounted) setState(() {});
+              },
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

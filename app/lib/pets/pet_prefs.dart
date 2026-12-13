@@ -11,12 +11,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../performance/performance_state.dart';
 import 'pet_library.dart';
 import 'pet_state.dart';
+import '../state/app_info.dart';
 
 /// The pets that ship with the app, in picker order.
-const builtInPets = ['deepy-whale', 'whale-girl', 'pink-fish'];
+const builtInPets = AppInfo.remoteClient ? <String>[] : ['deepy-whale', 'whale-girl', 'pink-fish'];
 
 /// The default pet.
-const defaultPetId = 'deepy-whale';
+const defaultPetId = AppInfo.remoteClient ? noPetId : 'deepy-whale';
 
 /// Explicit choice for the existing Android overlay. Pixel remains the default.
 enum PetOverlayRenderer {

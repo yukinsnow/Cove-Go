@@ -32,6 +32,10 @@ environment:
 # the latest version available on pub.dev. To see which dependencies have newer
 # versions available, run `flutter pub outdated`.
 dependencies:
+  openclaw_client:
+    path: ../packages/openclaw_client
+  scrollable_positioned_list: ^0.3.8
+  mime: ^2.1.0
   flutter:
     sdk: flutter
   flutter_localizations:
@@ -167,6 +171,7 @@ flutter:
 
   assets:
     - assets/licenses/streaming-asr-model-APACHE-2.0.txt
+    - assets/openclaw/
     # Full upstream WebRTC Android release notices, shown by LicenseRegistry.
     - assets/licenses/webrtc-150.7871.04.md
     # Unicode 15.0 tables used by pet archive filename normalization.

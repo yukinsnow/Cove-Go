@@ -72,6 +72,7 @@ class Composer extends StatefulWidget {
     this.onContentInserted,
     this.maxLines = 6,
     this.hardwareEnterSends = false,
+    this.returnKeySends = false,
     this.sendWhenEmpty = false,
     this.emptySendLabel,
     this.sendSound = true,
@@ -151,6 +152,8 @@ class Composer extends StatefulWidget {
   /// Opt-in physical Enter-to-send; never changes the software IME action.
   final bool hardwareEnterSends;
 
+  /// Opt-in software Return-to-send, independent of physical Enter behavior.
+  final bool returnKeySends;
   /// An empty box sends too (the tavern: the character speaks next). The key
   /// is drawn quietly then, and labelled [emptySendLabel]; the mic, when
   /// there is one, still comes first.
@@ -359,6 +362,14 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
     widget.onStop();
   }
 
+  void _submitReturn(String _) {
+    if (!widget.returnKeySends || (widget.voice?.active ?? false)) return;
+    final value = widget.controller.value;
+    if (value.composing.isValid && !value.composing.isCollapsed) return;
+    if (value.text.trim().isEmpty && !widget.hasAttachments) return;
+    _send();
+  }
+
   /// Hardware keyboards: Ctrl/⌘+Enter sends; optionally plain Enter does too.
   /// Shift+Enter remains a new line. IME composition never sends.
   /// Two consecutive Esc presses within 500 ms stop the turn. The pair is
@@ -379,6 +390,21 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
       return KeyEventResult.handled;
     }
     if (key != LogicalKeyboardKey.escape) _lastEscape = null;
+    // A send IME action can also affect physical Enter on some platforms.
+    // Keep Shift+Enter a literal newline regardless of that action.
+    if (widget.returnKeySends &&
+        keys.isShiftPressed &&
+        !keys.isControlPressed &&
+        !keys.isMetaPressed &&
+        !keys.isAltPressed &&
+        (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter)) {
+      if (!(widget.voice?.active ?? false)) {
+        final value = widget.controller.value;
+        final selection = value.selection;
+        if (selection.isValid) widget.controller.value = value.replaced(selection, '\n');
+      }
+      return KeyEventResult.handled;
+    }
     final sendEnter =
         keys.isControlPressed ||
         keys.isMetaPressed ||
@@ -622,7 +648,10 @@ class _ComposerState extends State<Composer> with SingleTickerProviderStateMixin
                     maxLines: fullscreen ? null : widget.maxLines,
                     textAlignVertical: fullscreen ? TextAlignVertical.top : null,
                     keyboardType: TextInputType.multiline,
-                    textInputAction: TextInputAction.newline,
+                    textInputAction: widget.returnKeySends ? TextInputAction.send : TextInputAction.newline,
+                    // Keep IME composition and focus intact until an explicit send is safe.
+                    onEditingComplete: widget.returnKeySends ? () {} : null,
+                    onSubmitted: widget.returnKeySends ? _submitReturn : null,
                     textCapitalization: TextCapitalization.sentences,
                     style: textStyle,
                     cursorColor: theme.colorScheme.primary,

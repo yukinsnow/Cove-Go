@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
@@ -8,17 +9,50 @@ import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/hosts_state.dart';
-import '../../state/slim_mode_state.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/status_chip.dart';
-import '../companion/companion_page.dart';
 import '../onboarding/local_install.dart';
 import '../settings/settings_widgets.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'host_key_dialog.dart';
 import 'host_status.dart';
+
+/// Optional Gateway entry in the same remote-host picker. Protocol state stays isolated.
+class GatewayHostEntry {
+  const GatewayHostEntry({
+    required this.name,
+    required this.active,
+    required this.onPick,
+    required this.onRemotePick,
+    required this.onConfigure,
+    this.configured,
+    this.configureInPlace,
+    this.onRemove,
+    this.openConsole,
+    this.id = 'legacy',
+    this.profiles,
+    this.changes,
+    this.addHost,
+    this.addSshHost,
+  });
+  final String id;
+  final List<GatewayHostEntry> Function()? profiles;
+  final Listenable? changes;
+  final Future<void> Function(BuildContext)? addHost, addSshHost;
+  List<GatewayHostEntry> get hosts => profiles?.call() ?? (hasHost ? [this] : []);
+  final String Function() name;
+  final bool active;
+  final VoidCallback onPick, onRemotePick, onConfigure;
+  final bool Function()? configured;
+  final Future<void> Function(BuildContext)? configureInPlace;
+  final Future<void> Function()? onRemove;
+  final void Function(BuildContext)? openConsole;
+  bool get hasHost => configured?.call() ?? true;
+}
+
+final gatewayHostEntryProvider = Provider<GatewayHostEntry?>((ref) => null);
 
 /// Drawer-header chip: `● 本机 · 运行中 ⌄` / `● 电脑 · 已连接 ⌄`. Opens the
 /// host sheet.
@@ -72,8 +106,17 @@ class HostChip extends ConsumerWidget {
 /// with its state; picking one makes it active. [onManage] opens the remote
 /// page.
 Future<void> showHostSheet(BuildContext context, {required VoidCallback onManage}) {
-  unawaited(ProviderScope.containerOf(context, listen: false).read(hostsProvider.notifier).ready);
-  return showAppSheet<void>(context, isScrollControlled: true, builder: (sheet) => HostSheet(onManage: onManage));
+  final container = ProviderScope.containerOf(context, listen: false);
+  unawaited(container.read(hostsProvider.notifier).ready);
+  final gateway = container.read(gatewayHostEntryProvider);
+  return showAppSheet<void>(
+    context,
+    isScrollControlled: true,
+    builder: (sheet) => ProviderScope(
+      overrides: [gatewayHostEntryProvider.overrideWithValue(gateway)],
+      child: HostSheet(onManage: onManage),
+    ),
+  );
 }
 
 class HostSheet extends ConsumerWidget {
@@ -85,113 +128,119 @@ class HostSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final active = ref.watch(activeHostProvider);
-    final ssh = ref.watch(hostsProvider.select((s) => s.ssh));
+    final gateway = ref.watch(gatewayHostEntryProvider);
+    final ssh = ref.watch(hostsProvider.select((s) => s.ssh.where((h) => !h.gatewayOnly).toList()));
     final account = ref.watch(relayAccountProvider).value;
     final relayHosts = account?.signedIn == true ? account!.hosts : const <RelayHost>[];
-    final companion = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.companion)));
 
     Future<void> pick(HostRef host) async {
       if (host == active) {
+        gateway?.onRemotePick();
         Navigator.of(context).pop();
         return;
       }
       final navigator = Navigator.of(context);
       final ok = await activateHost(context, ref, host);
-      if (ok && navigator.mounted) navigator.pop();
+      if (ok) {
+        gateway?.onRemotePick();
+        if (navigator.mounted) navigator.pop();
+      }
     }
 
     // 本机 without its runtime: the row installs it, and switches to it once
-    // installed (leaving the install page keeps the current host). A build
-    // without the runtime has no 本机 row at all.
+    // installed (leaving the install page keeps the current host).
     final localMissing = ref.watch(localRuntimeProvider.select((s) => s.status.runtimeMissing));
-    final localAvailable = ref.watch(localRuntimeProvider.select((s) => s.available));
     void installLocal() {
       final navigator = Navigator.of(context);
       navigator.pop();
       unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const LocalInstallPage(useWhenDone: true))));
     }
 
-    return SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SheetTitleBar(l10n.remoteSwitchHost),
-              SheetGroup(
-                margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
-                children: [
-                  if (localAvailable)
-                    _HostRow(
-                      host: HostRef.local,
-                      title: l10n.commonThisPhone,
-                      subtitle: l10n.remoteThisPhoneDsh,
-                      active: active.isLocal,
-                      onTap: localMissing ? installLocal : () => pick(HostRef.local),
-                    ),
-                  for (final h in ssh)
-                    _HostRow(
-                      host: HostRef.ssh(h.id),
-                      title: h.name,
-                      subtitle: 'SSH · ${h.address}',
-                      active: active == HostRef.ssh(h.id),
-                      onTap: () => pick(HostRef.ssh(h.id)),
-                    ),
-                  for (final h in relayHosts)
-                    _HostRow(
-                      host: HostRef.relay(h.id, name: h.name),
-                      title: h.name,
-                      subtitle: h.platform == null
-                          ? l10n.remoteRemoteLabel
-                          : l10n.remoteRemotePlatform(RelayHost.platformLabel(h.platform!)),
-                      active: active == HostRef.relay(h.id),
-                      relay: h,
-                      onTap: () => pick(HostRef.relay(h.id, name: h.name)),
-                    ),
-                ],
-              ),
-              if (relayHosts.length > 1)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset + 8, 0, SheetTitleBar.inset + 8, 12),
-                  child: Text(
-                    l10n.remoteRelaySwitchWarning,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
-                  ),
+    return ListenableBuilder(
+      listenable: gateway?.changes ?? const AlwaysStoppedAnimation(0),
+      builder: (context, _) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SheetTitleBar(l10n.remoteSwitchHost),
+                SheetGroup(
+                  margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                  children: [
+                    for (final profile in gateway?.hosts ?? <GatewayHostEntry>[])
+                      SettingsTile(
+                        key: ValueKey('gateway-host-row-${profile.id}'),
+                        icon: AppIcons.remoteHost,
+                        tinted: false,
+                        title: profile.name(),
+                        subtitle: 'Gateway',
+                        trailing: profile.active ? Icon(AppIcons.selected) : null,
+                        onTap: () {
+                          Navigator.of(context).pop();
+                          profile.onPick();
+                        },
+                      ),
+                    if (gateway == null && defaultTargetPlatform != TargetPlatform.iOS)
+                      _HostRow(
+                        host: HostRef.local,
+                        title: l10n.commonThisPhone,
+                        subtitle: l10n.remoteThisPhoneDsh,
+                        active: active.isLocal,
+                        onTap: localMissing ? installLocal : () => pick(HostRef.local),
+                      ),
+                    for (final h in ssh)
+                      _HostRow(
+                        host: HostRef.ssh(h.id),
+                        title: h.name,
+                        subtitle: 'SSH · ${h.address}',
+                        active: gateway?.active != true && active == HostRef.ssh(h.id),
+                        onTap: () => pick(HostRef.ssh(h.id)),
+                      ),
+                    for (final h in relayHosts)
+                      _HostRow(
+                        host: HostRef.relay(h.id, name: h.name),
+                        title: h.name,
+                        subtitle: h.platform == null
+                            ? l10n.remoteRemoteLabel
+                            : l10n.remoteRemotePlatform(RelayHost.platformLabel(h.platform!)),
+                        active: gateway?.active != true && active == HostRef.relay(h.id),
+                        relay: h,
+                        onTap: () => pick(HostRef.relay(h.id, name: h.name)),
+                      ),
+                  ],
                 ),
-              SheetGroup(
-                margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
-                children: [
-                  if (companion)
+                if (relayHosts.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset + 8, 0, SheetTitleBar.inset + 8, 12),
+                    child: Text(
+                      l10n.remoteRelaySwitchWarning,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+                    ),
+                  ),
+                SheetGroup(
+                  margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                  children: [
                     SettingsTile(
-                      icon: AppIcons.pet,
+                      icon: ssh.isEmpty && relayHosts.isEmpty ? AppIcons.add : AppIcons.configure,
                       tinted: false,
-                      title: l10n.companionTitle,
-                      subtitle: l10n.companionEntrySubtitle,
+                      title: gateway != null || ssh.isNotEmpty || relayHosts.isNotEmpty
+                          ? l10n.remoteManageHosts
+                          : l10n.remoteConnectComputer,
+                      subtitle: ssh.isEmpty && relayHosts.isEmpty ? l10n.remoteConnectionMethods : null,
                       onTap: () {
-                        final navigator = Navigator.of(context);
-                        navigator.pop();
-                        unawaited(
-                          navigator.push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true))),
-                        );
+                        Navigator.of(context).pop();
+                        onManage();
                       },
                     ),
-                  SettingsTile(
-                    icon: ssh.isEmpty && relayHosts.isEmpty ? AppIcons.add : AppIcons.configure,
-                    tinted: false,
-                    title: ssh.isEmpty && relayHosts.isEmpty ? l10n.remoteConnectComputer : l10n.remoteManageHosts,
-                    subtitle: ssh.isEmpty && relayHosts.isEmpty ? l10n.remoteConnectionMethods : null,
-                    onTap: () {
-                      Navigator.of(context).pop();
-                      onManage();
-                    },
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-            ],
+                  ],
+                ),
+                const SizedBox(height: 4),
+              ],
+            ),
           ),
         ),
       ),

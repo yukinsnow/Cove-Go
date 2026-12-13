@@ -674,7 +674,7 @@ packages:
     source: hosted
     version: "1.19.0"
   mime:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: mime
       sha256: bd47de35f07e27267e69c8c8b22edf9473bfee170a60d60fcc93730c5144b7f6
@@ -713,6 +713,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "9.6.2"
+  openclaw_client:
+    dependency: "direct main"
+    description:
+      path: "../packages/openclaw_client"
+      relative: true
+    source: path
+    version: "0.1.0"
   package_config:
     dependency: transitive
     description:
@@ -881,6 +888,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.4.3"
+  scrollable_positioned_list:
+    dependency: "direct main"
+    description:
+      name: scrollable_positioned_list
+      sha256: "1b54d5f1329a1e263269abc9e2543d90806131aa14fe7c6062a8054d57249287"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.3.8"
   share_plus:
     dependency: "direct main"
     description:

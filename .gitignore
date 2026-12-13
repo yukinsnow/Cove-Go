@@ -47,6 +47,10 @@ site/build/
 # Release assets (tooling/release_assets.py)
 /dist/
 
+# Local OpenClaw verification
+/logs/
+/build/
+/packages/openclaw_client/pubspec.lock
 # Reproducible private OHOS rg regex build
 runtime/ohos/process/build/
 # NodeMobile, the runtime archive and addon sources: tooling/ios/prepare-engine.sh

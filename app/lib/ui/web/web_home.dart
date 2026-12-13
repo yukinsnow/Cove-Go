@@ -208,7 +208,7 @@ class _WebHomeState extends ConsumerState<WebHome> {
         session: session,
         leading: _handle(44),
       ),
-      NoDshWeb(:final reason) => _NoWeb(reason: reason, handle: _handle),
+      NoDshWeb(:final reason) => _NoWeb(reason: reason, handle: _handle, onNative: _toNative),
     };
     return ChatAlertHost(
       child: Stack(
@@ -256,28 +256,36 @@ class _PetHostState extends ConsumerState<_PetHost> {
 /// connected, a DSH Remote host without DSH Web, HarmonyOS over DSH Remote):
 /// say so, with the handle's ways out at hand.
 class _NoWeb extends StatelessWidget {
-  const _NoWeb({required this.reason, required this.handle});
+  const _NoWeb({required this.reason, required this.handle, required this.onNative});
 
   final String reason;
+  final Future<void> Function() onNative;
   final Widget Function(double size) handle;
 
   @override
   Widget build(BuildContext context) {
-    return AppPage(
-      title: context.l10n.commonWeb,
-      showLargeTitle: false,
-      actions: [handle(44)],
-      slivers: [
-        SliverFillRemaining(
-          hasScrollBody: false,
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 80),
-            child: Center(
-              child: EmptyView(icon: AppIcons.webApp, title: context.l10n.webHostUnavailable, message: reason),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(onNative());
+      },
+      child: AppPage(
+        onBack: () => unawaited(onNative()),
+        title: context.l10n.commonWeb,
+        showLargeTitle: false,
+        actions: [handle(44)],
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 80),
+              child: Center(
+                child: EmptyView(icon: AppIcons.webApp, title: context.l10n.webHostUnavailable, message: reason),
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

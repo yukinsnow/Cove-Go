@@ -7,6 +7,7 @@ import '../update/update_config.dart' show updateMirrorOrigin, updateRepo;
 /// constant kept in sync with `pubspec.yaml` (checked by tooling tests). Release builds can
 /// override it with `--dart-define=DSH_APP_VERSION=1.2.0+7`.
 abstract final class AppInfo {
+  static const sourceRevision = String.fromEnvironment('APP_SOURCE_REVISION', defaultValue: 'development');
   static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '1.9.0+1');
 
   /// "1.0.0 (1)" for display.
@@ -17,11 +18,12 @@ abstract final class AppInfo {
 
   /// The app's name as the phone shows it: launcher, Recents, notifications, system
   /// settings, the licence page. Matches `android:label` in AndroidManifest.xml.
-  static const name = 'DSH Go';
+  static const remoteClient = bool.fromEnvironment('REMOTE_DUAL_APP');
+  static const name = remoteClient ? 'Cove-Go' : 'DSH Go';
 
   /// The in-app wordmark: the drawer's lockup, the welcome page and the brand mark's
   /// spoken label.
-  static const wordmark = 'DSH';
+  static const wordmark = remoteClient ? 'Cove-Go' : 'DSH';
 
   /// Required wording: the app is built on DSH but is not an official DeepSeek product.
   /// Shown on the About and licence pages.

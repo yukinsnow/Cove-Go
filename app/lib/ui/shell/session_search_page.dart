@@ -32,11 +32,15 @@ class SessionSearchBar extends ConsumerWidget {
     super.key,
     required this.onClose,
     this.padding = const EdgeInsets.fromLTRB(10, 2, 10, 6),
+    this.onSearch,
     this.trailing,
   });
 
   /// Closes the drawer.
   final VoidCallback onClose;
+
+  /// Protocol-specific search; the shared search surface stays identical.
+  final VoidCallback? onSearch;
   final EdgeInsetsGeometry padding;
 
   /// A key beside the bar, outside it (the list's options when nothing else
@@ -58,12 +62,12 @@ class SessionSearchBar extends ConsumerWidget {
     final bar = Semantics(
       button: true,
       label: l10n.shellSearchChats,
-      onTap: () => _open(context, ref),
+      onTap: onSearch ?? () => _open(context, ref),
       excludeSemantics: true,
       child: GlassSurface(
         tier: GlassTier.pill,
         stadium: true,
-        onTap: () => _open(context, ref),
+        onTap: onSearch ?? () => _open(context, ref),
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 40),

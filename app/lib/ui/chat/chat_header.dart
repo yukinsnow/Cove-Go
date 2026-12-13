@@ -66,8 +66,11 @@ class ChatHeader extends ConsumerStatefulWidget {
     this.onNewChat,
     this.onCall,
     this.scrolledUnder,
+    this.useDshState = true,
   });
 
+  /// False for other protocols: keep DSH geometry without DSH agent/schedule state.
+  final bool useDshState;
   final String title;
   final HeaderStatus status;
 
@@ -152,7 +155,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
     final titleFloor = _titleFloor(context, statusStyle);
     // The schedule clock widens the pill by this much over its plain right
     // padding, while the bar can afford it (see [_HeaderRow]).
-    final scheduled = ref.watch(headerSchedulesProvider.select((s) => s.shown));
+    final scheduled = widget.useDshState && ref.watch(headerSchedulesProvider.select((s) => s.shown));
     final clockExtra = scheduled ? HeaderScheduleCap.extraFor(pillHeight) : 0.0;
     // Wide windows: next to the rail (it has its own ≡) the key goes, and ≡
     // says what it does there (fold or unfold the list).
@@ -311,7 +314,9 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                   ],
                                 ),
                               ),
-                              end: HeaderScheduleCap(pillHeight: pillHeight),
+                              end: widget.useDshState
+                                  ? HeaderScheduleCap(pillHeight: pillHeight)
+                                  : const SizedBox(width: _pillPadding),
                             ),
                           ),
                         ),
@@ -379,7 +384,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                 ),
                               ),
                       ),
-                      const DetailPanelKey(),
+                      if (widget.useDshState) const DetailPanelKey(),
                     ],
                   ),
                 ],

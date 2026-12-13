@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:dsh_app/state/attachments.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/ui/chat/chat_screen.dart';
@@ -7,6 +5,7 @@ import 'package:dsh_app/ui/chat/empty_state.dart';
 import 'package:dsh_app/ui/chat/widgets/attachments.dart';
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/harness.dart';
@@ -67,7 +66,7 @@ void main() {
 
       await tester.tap(find.bySemanticsLabel('添加图片或文件'));
       await pumpFrames(tester);
-      expect(find.text('相册'), findsOneWidget);
+      expect(find.text('图片／视频'), findsOneWidget);
       expect(find.text('拍照'), findsOneWidget);
       expect(find.text('文件'), findsOneWidget);
 
@@ -79,10 +78,28 @@ void main() {
       expect(find.text('MD · 5 B'), findsOneWidget);
     });
 
+    testWidgets('attachment menu explicitly dismisses focused keyboard', (tester) async {
+      final harness = ChatHarness(session: 's1');
+      await pumpScreen(tester, harness);
+      await tester.tap(find.byType(TextField));
+      await pumpFrames(tester);
+      final calls = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.textInput, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.textInput, null));
+      await tester.tap(find.bySemanticsLabel('添加图片或文件'));
+      await pumpFrames(tester);
+      expect(calls, contains('TextInput.hide'));
+      expect(find.text('文件'), findsOneWidget);
+      expect(tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus, isFalse);
+    });
+
     testWidgets('an attachment alone can be sent, and the tray empties', (tester) async {
       final harness = ChatHarness(session: 's1')..picker.images = [DraftAttachment.sniff('cat.png', tinyPng)];
       await pumpScreen(tester, harness);
-      await attachFrom(tester, '相册');
+      await attachFrom(tester, '图片／视频');
       expect(harness.picker.calls, ['images:$maxAttachments']);
 
       await tester.tap(find.byIcon(AppIcons.send));
@@ -137,6 +154,21 @@ void main() {
       expect(find.textContaining('超过 200 MB'), findsOneWidget);
     });
 
+    testWidgets('gallery video stages as a file instead of an inline image', (tester) async {
+      final video = DraftAttachment.sniff('clip.mp4', Uint8List.fromList([0, 0, 0, 24, 102, 116, 121, 112]));
+      final harness = ChatHarness(session: 's1')..picker.images = [video];
+      await pumpScreen(tester, harness);
+      await attachFrom(tester, '图片／视频');
+      expect(harness.picker.calls, ['images:9']);
+      expect(find.text('clip.mp4'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'look at this');
+      await tester.tap(find.byIcon(AppIcons.send));
+      await pumpFrames(tester);
+      final sent = harness.controllers['s1']!.sentAttachments.single.single;
+      expect(sent.name, 'clip.mp4');
+      expect(sent.isImage, isFalse);
+    });
+
     testWidgets('a cancelled camera adds nothing', (tester) async {
       final harness = ChatHarness(session: 's1');
       await pumpScreen(tester, harness);
@@ -150,7 +182,7 @@ void main() {
       await pumpScreen(tester, harness);
       await tester.tap(find.bySemanticsLabel('添加图片或文件'));
       await pumpFrames(tester);
-      expect(find.text('相册'), findsNothing);
+      expect(find.text('图片／视频'), findsNothing);
     });
   });
 
